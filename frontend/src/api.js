@@ -15,8 +15,8 @@ async function request(path, { method = 'GET', body, timeout = 60000 } = {}) {
     })
   } catch (error) {
     clearTimeout(timer)
-    if (error.name === 'AbortError') throw new Error('The request timed out. The API may be waking up; try again.')
-    throw new Error(`Cannot reach the API at ${API_BASE}.`)
+    if (error.name === 'AbortError') throw new Error('The request timed out. This API runs on a free Render instance that sleeps when idle, so a cold start can exceed the wait. Try again; the second request is usually fast.')
+    throw new Error(`Cannot reach the API at ${API_BASE}. It may still be waking from a free-instance sleep; try again in a moment.`)
   }
   clearTimeout(timer)
   const text = await response.text()

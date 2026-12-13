@@ -184,3 +184,10 @@ a { color: var(--accent); }
 .cfg-label { font-size: 10px; text-transform: uppercase; letter-spacing: 0.07em; color: var(--faint); }
 .cfg-value { font-size: 14px; font-weight: 600; overflow-wrap: anywhere; }
 .cfg-sub { color: var(--faint); overflow-wrap: anywhere; }
+
+.wake-note { display: flex; gap: 10px; align-items: flex-start; margin-top: 12px; padding: 10px 12px;
+  border: 1px solid rgba(251, 191, 36, 0.3); background: rgba(251, 191, 36, 0.06); border-radius: 10px;
+  font-size: 12.5px; color: #f3d9a4; }
+.wake-spinner { flex: none; width: 12px; height: 12px; margin-top: 3px; border-radius: 50%;
+  border: 2px solid rgba(251, 191, 36, 0.35); border-top-color: var(--warn); animation: spin 0.9s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }

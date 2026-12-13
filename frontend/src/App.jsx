@@ -76,6 +76,7 @@ export default function App() {
   const [question, setQuestion] = useState('')
   const [result, setResult] = useState(null)
   const [asking, setAsking] = useState(false)
+  const [waited, setWaited] = useState(0)
   const [askError, setAskError] = useState(null)
   const [evaluation, setEvaluation] = useState(null)
   const [evalRunning, setEvalRunning] = useState(false)
@@ -114,6 +115,13 @@ export default function App() {
     api.config().then(setConfig).catch(() => setConfig(null))
     api.queries().then((payload) => setQueries(payload.queries || [])).catch(() => setQueries([]))
   }, [loadHealth, loadEval])
+
+  useEffect(() => {
+    if (!asking) { setWaited(0); return undefined }
+    const started = Date.now()
+    const timer = setInterval(() => setWaited(Math.round((Date.now() - started) / 1000)), 1000)
+    return () => clearInterval(timer)
+  }, [asking])
 
   const ask = async (event) => {
     event?.preventDefault()
@@ -219,6 +227,16 @@ export default function App() {
               {asking ? 'Retrieving…' : retrieveOnly ? 'Retrieve' : 'Ask'}
             </button>
           </div>
+          {asking ? (
+            <div className="wake-note">
+              <span className="wake-spinner" />
+              <span>
+                Waiting {waited}s. This API runs on a free Render instance that sleeps after 15 minutes idle,
+                so the first request of a session can take up to a minute to wake it. Nothing has finished
+                until the answer or the passages appear.
+              </span>
+            </div>
+          ) : null}
           <label className="toggle">
             <input type="checkbox" checked={retrieveOnly} onChange={(event) => setRetrieveOnly(event.target.checked)} />
             Retrieval only, skip the answer model
