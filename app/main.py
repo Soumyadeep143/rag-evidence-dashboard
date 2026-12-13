@@ -216,6 +216,7 @@ class SavedQueryRequest(BaseModel):
 
 class EvalCaseRequest(BaseModel):
     question: str = Field(min_length=3, max_length=500)
+    suite: str | None = Field(default=None, max_length=40)
     expected_source: str = Field(default="", max_length=300)
     required_facts: list[str] | str | None = None
     must_refuse: bool = False

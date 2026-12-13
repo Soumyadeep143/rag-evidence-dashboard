@@ -127,6 +127,11 @@ create table if not exists rag_eval_cases (
 
 create unique index if not exists rag_eval_cases_question_idx on rag_eval_cases (question);
 
+-- Which part of the dataset a case belongs to: the ten hand-written seed cases,
+-- the heading-derived expansion, or one added through the API. Reported separately
+-- so a change in resolution is visible rather than a jump in the score.
+alter table rag_eval_cases add column if not exists suite text not null default 'seed';
+
 create table if not exists rag_eval_runs (
   id serial primary key,
   started_at timestamptz not null,

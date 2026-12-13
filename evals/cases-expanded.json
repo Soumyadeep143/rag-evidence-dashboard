@@ -1,0 +1,322 @@
+[
+ {
+  "question": "How do I document an extra response model on a path operation so it shows up in OpenAPI?",
+  "expected_source": "advanced/additional-responses.md",
+  "required_facts": [
+   "responses"
+  ],
+  "suite": "expanded"
+ },
+ {
+  "question": "How do I return a 404 in the same path operation that normally returns 200?",
+  "expected_source": "advanced/additional-status-codes.md",
+  "required_facts": [
+   "status_code"
+  ],
+  "suite": "expanded"
+ },
+ {
+  "question": "How do I write a dependency that takes parameters of its own?",
+  "expected_source": "advanced/advanced-dependencies.md",
+  "required_facts": [
+   "class"
+  ],
+  "suite": "expanded"
+ },
+ {
+  "question": "How do I accept a query parameter that can be a string or null?",
+  "expected_source": "advanced/advanced-python-types.md",
+  "required_facts": [
+   "Optional"
+  ],
+  "suite": "expanded"
+ },
+ {
+  "question": "How do I write async tests for my application with pytest?",
+  "expected_source": "advanced/async-tests.md",
+  "required_facts": [
+   "anyio"
+  ],
+  "suite": "expanded"
+ },
+ {
+  "question": "How do I run the app behind a proxy that strips a path prefix?",
+  "expected_source": "advanced/behind-a-proxy.md",
+  "required_facts": [
+   "root_path"
+  ],
+  "suite": "expanded"
+ },
+ {
+  "question": "How do I return HTML from a path operation instead of JSON?",
+  "expected_source": "advanced/custom-response.md",
+  "required_facts": [
+   "HTMLResponse"
+  ],
+  "suite": "expanded"
+ },
+ {
+  "question": "How do I use a dataclass as the response model?",
+  "expected_source": "advanced/dataclasses.md",
+  "required_facts": [
+   "dataclass"
+  ],
+  "suite": "expanded"
+ },
+ {
+  "question": "How do I generate a TypeScript client from my OpenAPI schema?",
+  "expected_source": "advanced/generate-clients.md",
+  "required_facts": [
+   "openapi"
+  ],
+  "suite": "expanded"
+ },
+ {
+  "question": "How do I send bytes inside a JSON body?",
+  "expected_source": "advanced/json-base64-bytes.md",
+  "required_facts": [
+   "base64"
+  ],
+  "suite": "expanded"
+ },
+ {
+  "question": "How do I share one HTTP client across requests using a lifespan?",
+  "expected_source": "advanced/lifespan.md",
+  "required_facts": [
+   "lifespan"
+  ],
+  "suite": "expanded"
+ },
+ {
+  "question": "How do I document a callback that my API calls on someone else's server later?",
+  "expected_source": "advanced/openapi-callbacks.md",
+  "required_facts": [
+   "callback"
+  ],
+  "suite": "expanded"
+ },
+ {
+  "question": "How do I document a webhook that my own API sends to other services?",
+  "expected_source": "advanced/openapi-webhooks.md",
+  "required_facts": [
+   "webhook"
+  ],
+  "suite": "expanded"
+ },
+ {
+  "question": "How do I add OpenTelemetry tracing to the app?",
+  "expected_source": "advanced/opentelemetry.md",
+  "required_facts": [
+   "OpenTelemetry"
+  ],
+  "suite": "expanded"
+ },
+ {
+  "question": "How do I set a custom operationId for one path operation?",
+  "expected_source": "advanced/path-operation-advanced-configuration.md",
+  "required_facts": [
+   "operationId"
+  ],
+  "suite": "expanded"
+ },
+ {
+  "question": "How do I cap the size of an uploaded file or a request body?",
+  "expected_source": "advanced/request-body-limits.md",
+  "required_facts": [
+   "limit"
+  ],
+  "suite": "expanded"
+ },
+ {
+  "question": "How do I set a cookie on the response?",
+  "expected_source": "advanced/response-cookies.md",
+  "required_facts": [
+   "cookie"
+  ],
+  "suite": "expanded"
+ },
+ {
+  "question": "How do I require HTTP Basic authentication on a path operation?",
+  "expected_source": "advanced/security/http-basic-auth.md",
+  "required_facts": [
+   "HTTPBasic"
+  ],
+  "suite": "expanded"
+ },
+ {
+  "question": "How do I load settings from environment variables with validation?",
+  "expected_source": "advanced/settings.md",
+  "required_facts": [
+   "Settings"
+  ],
+  "suite": "expanded"
+ },
+ {
+  "question": "How do I stream a response body to the client progressively?",
+  "expected_source": "advanced/stream-data.md",
+  "required_facts": [
+   "StreamingResponse"
+  ],
+  "suite": "expanded"
+ },
+ {
+  "question": "How do I reject requests whose content type is not the one I expect?",
+  "expected_source": "advanced/strict-content-type.md",
+  "required_facts": [
+   "content-type"
+  ],
+  "suite": "expanded"
+ },
+ {
+  "question": "How do I mount a second FastAPI application under a sub path?",
+  "expected_source": "advanced/sub-applications.md",
+  "required_facts": [
+   "mount"
+  ],
+  "suite": "expanded"
+ },
+ {
+  "question": "How do I render a Jinja template from a path operation?",
+  "expected_source": "advanced/templates.md",
+  "required_facts": [
+   "Jinja2Templates"
+  ],
+  "suite": "expanded"
+ },
+ {
+  "question": "How do I replace a dependency with a fake one during tests?",
+  "expected_source": "advanced/testing-dependencies.md",
+  "required_facts": [
+   "dependency_overrides"
+  ],
+  "suite": "expanded"
+ },
+ {
+  "question": "How do I test a lifespan dependency without touching the real service it talks to?",
+  "expected_source": "advanced/testing-lifespan.md",
+  "required_facts": [
+   "lifespan"
+  ],
+  "suite": "expanded"
+ },
+ {
+  "question": "How do I read the raw Request object inside a path operation?",
+  "expected_source": "advanced/using-request-directly.md",
+  "required_facts": [
+   "Request"
+  ],
+  "suite": "expanded"
+ },
+ {
+  "question": "How do I define a WebSocket endpoint that waits for messages?",
+  "expected_source": "advanced/websockets.md",
+  "required_facts": [
+   "websocket"
+  ],
+  "suite": "expanded"
+ },
+ {
+  "question": "How do I mount a Flask or Django application inside FastAPI?",
+  "expected_source": "advanced/wsgi.md",
+  "required_facts": [
+   "WSGIMiddleware"
+  ],
+  "suite": "expanded"
+ },
+ {
+  "question": "How do I write a Dockerfile for a FastAPI application?",
+  "expected_source": "deployment/docker.md",
+  "required_facts": [
+   "Dockerfile"
+  ],
+  "suite": "expanded"
+ },
+ {
+  "question": "What do I need to think about when running the app on a real server?",
+  "expected_source": "deployment/concepts.md",
+  "required_facts": [
+   "HTTPS"
+  ],
+  "suite": "expanded"
+ },
+ {
+  "question": "How does HTTPS work when a proxy sits in front of the application?",
+  "expected_source": "deployment/https.md",
+  "required_facts": [
+   "HTTPS"
+  ],
+  "suite": "expanded"
+ },
+ {
+  "question": "How do I run the app directly with an ASGI server like Uvicorn?",
+  "expected_source": "deployment/manually.md",
+  "required_facts": [
+   "uvicorn"
+  ],
+  "suite": "expanded"
+ },
+ {
+  "question": "How do I run several worker processes with Uvicorn?",
+  "expected_source": "deployment/server-workers.md",
+  "required_facts": [
+   "workers"
+  ],
+  "suite": "expanded"
+ },
+ {
+  "question": "How do I pin the FastAPI version for a deployment?",
+  "expected_source": "deployment/versions.md",
+  "required_facts": [
+   "pin"
+  ],
+  "suite": "expanded"
+ },
+ {
+  "question": "How do I run the app in development with the fastapi command?",
+  "expected_source": "fastapi-cli.md",
+  "required_facts": [
+   "fastapi dev"
+  ],
+  "suite": "expanded"
+ },
+ {
+  "question": "How do I turn the interactive docs off in production but keep them in development?",
+  "expected_source": "how-to/conditional-openapi.md",
+  "required_facts": [
+   "docs_url"
+  ],
+  "suite": "expanded"
+ },
+ {
+  "question": "How do I change the Swagger UI theme or one of its parameters?",
+  "expected_source": "how-to/configure-swagger-ui.md",
+  "required_facts": [
+   "swagger"
+  ],
+  "suite": "expanded"
+ },
+ {
+  "question": "How do I serve the Swagger UI JavaScript and CSS from my own server?",
+  "expected_source": "how-to/custom-docs-ui-assets.md",
+  "required_facts": [
+   "swagger_ui"
+  ],
+  "suite": "expanded"
+ },
+ {
+  "question": "How do I customise the OpenAPI schema that FastAPI generates?",
+  "expected_source": "how-to/extending-openapi.md",
+  "required_facts": [
+   "openapi"
+  ],
+  "suite": "expanded"
+ },
+ {
+  "question": "How do I add a GraphQL endpoint with Strawberry?",
+  "expected_source": "how-to/graphql.md",
+  "required_facts": [
+   "strawberry"
+  ],
+  "suite": "expanded"
+ }
+]

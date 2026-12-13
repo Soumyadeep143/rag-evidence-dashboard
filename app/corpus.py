@@ -741,7 +741,7 @@ def delete_saved_query(query_id: int) -> dict:
 def list_eval_cases(active_only: bool = False) -> list[dict]:
     with db.connection() as conn:
         rows = conn.execute(
-            "select id, question, expected_source, required_facts, must_refuse, active, created_at"
+            "select id, question, expected_source, required_facts, must_refuse, active, created_at, suite"
             " from rag_eval_cases"
             + (" where active" if active_only else "")
             + " order by id"
@@ -755,6 +755,7 @@ def list_eval_cases(active_only: bool = False) -> list[dict]:
             "must_refuse": bool(row[4]),
             "active": bool(row[5]),
             "created_at": row[6].isoformat(),
+            "suite": row[7],
         }
         for row in rows
     ]
@@ -775,12 +776,13 @@ def create_eval_case(payload: dict) -> dict:
     if isinstance(facts, str):
         facts = [piece.strip() for piece in facts.split(",") if piece.strip()]
     facts = [str(fact).strip()[:120] for fact in facts if str(fact).strip()]
+    suite = (payload.get("suite") or "custom").strip()[:40] or "custom"
     with db.connection() as conn:
         try:
             row = conn.execute(
-                "insert into rag_eval_cases (question, expected_source, required_facts, must_refuse)"
-                " values (%s, %s, %s::jsonb, %s) returning id, created_at",
-                (question[:500], expected_source[:300], json.dumps(facts), must_refuse),
+                "insert into rag_eval_cases (question, expected_source, required_facts, must_refuse, suite)"
+                " values (%s, %s, %s::jsonb, %s, %s) returning id, created_at",
+                (question[:500], expected_source[:300], json.dumps(facts), must_refuse, suite),
             ).fetchone()
         except psycopg.errors.UniqueViolation as exc:
             conn.rollback()
@@ -796,6 +798,7 @@ def create_eval_case(payload: dict) -> dict:
         "must_refuse": must_refuse,
         "active": True,
         "created_at": row[1].isoformat(),
+        "suite": suite,
     }
 
 

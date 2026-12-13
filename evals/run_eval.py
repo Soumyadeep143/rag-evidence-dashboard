@@ -51,6 +51,34 @@ def ranking_metrics(cases: list[dict]) -> dict:
     return {"ranked_cases": ranked, "top1": top1, "mrr": (reciprocal / ranked) if ranked else None}
 
 
+def _suite_metrics(details: list[dict]) -> dict:
+    """The same measurements per dataset suite, so a bigger dataset is a visible
+    change in resolution rather than a jump in one blended number."""
+    groups: dict[str, list[dict]] = {}
+    for detail in details:
+        groups.setdefault(detail.get("suite", "seed"), []).append(detail)
+    summary = {}
+    for suite, items in sorted(groups.items()):
+        total = len(items)
+        metrics = ranking_metrics(
+            [
+                {
+                    "expected_source": "" if item["expect_no_evidence"] else item["expected_source"],
+                    "sources": item["retrieved_sources"],
+                }
+                for item in items
+            ]
+        )
+        summary[suite] = {
+            "cases": total,
+            "retrieval_hit_rate": sum(1 for item in items if item["retrieval_hit"]) / total,
+            "answer_correctness": sum(1 for item in items if item["answer_correct"]) / total,
+            "top1_accuracy": (metrics["top1"] / metrics["ranked_cases"]) if metrics["ranked_cases"] else None,
+            "mrr": metrics["mrr"],
+        }
+    return summary
+
+
 def _load_cases() -> list[dict]:
     """The dataset lives in the database so cases can be added without a deploy.
 
@@ -133,6 +161,7 @@ def run(top_k: int = TOP_K, threshold: float = THRESHOLD, mode: str | None = Non
                 "citations": generated.get("citations", []),
                 "required_facts": case.get("required_facts", []),
                 "expect_no_evidence": bool(case.get("expect_no_evidence")),
+                "suite": case.get("suite", "seed"),
             }
         )
         print(
@@ -164,7 +193,11 @@ def run(top_k: int = TOP_K, threshold: float = THRESHOLD, mode: str | None = Non
         "answer_model": ANSWER_MODEL if answer_mod.GROQ_API_KEY else "none (retrieval only)",
         "embed_model": EMBED_MODEL,
         "retrieval_mode": effective_mode,
-        "detail": {"mode": effective_mode, "cases": details},
+        "detail": {
+            "mode": effective_mode,
+            "cases": details,
+            "suites": _suite_metrics(details),
+        },
     }
     with db.connection() as conn:
         row = conn.execute(
