@@ -108,6 +108,25 @@ commit did not happen, so the live site still serves the previous bundle. See
 | 5 | 10 | dense | 0.90 | 0.80 | not recorded | not recorded | ~80 s |
 | 6 | 10 | hybrid | 0.90 | 0.90 | not recorded | not recorded | ~80 s |
 | 7 | 50 | dense | 0.94 | 0.92 | 0.735 | 0.810 | 9 m 36 s |
+| 8 | 50 | dense | 0.94 | 0.14, but see below | 0.735 | 0.810 | 20 m 50 s |
+
+Run 8 is the one that exposed a defect in the instrument. Its answer correctness
+came back as 0.14, but the statuses show 42 of the 50 cases were
+`answer_unavailable`: the answer provider was throttling throughout, and only six
+cases were answered at all — all six scored correct. Reporting that as "answer
+correctness 0.14" says the system answers badly when what happened is that there were
+almost no answers. The run now records how many cases were answered and how many were
+unavailable, computes correctness over the cases that produced an answer, and reports
+coverage beside it, so a degraded run reads "6 of 50 answered, 6 of 6 correct".
+
+Its retrieval numbers are valid and match run 7 exactly: 0.94 at k=6, top-1 0.735,
+MRR 0.810. Split by suite: seed 0.90 / 0.556 / 0.667, expanded 0.95 / 0.775 / 0.842.
+The three misses are high-scoring near-neighbours (0.851, 0.805, 0.731) where a
+related page ranked first: a ranking result, not a coverage result.
+
+Run 8 also took 20 m 50 s against 9 m 36 s for the same instrument, which is why the
+eval now writes each case as it finishes and marks an abandoned run interrupted: a
+half-hour run that loses everything to a deploy is a run nobody starts.
 
 What this says, and what it does not:
 

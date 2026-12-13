@@ -223,6 +223,16 @@ def run(top_k: int = TOP_K, threshold: float = THRESHOLD, mode: str | None = Non
         )
     finished = datetime.now(timezone.utc)
     total = len(cases)
+    statuses = [detail["answer_status"] for detail in details]
+    answered = sum(1 for status in statuses if status == "answered")
+    unavailable = sum(1 for status in statuses if status == "answer_unavailable")
+    # Correctness is measured over the cases that produced an answer. A provider
+    # outage is a coverage fact, not a quality fact, and mixing the two reports an
+    # outage as wrong answers.
+    produced = [detail for detail in details if detail["answer_status"] in ("answered", "uncited")]
+    answer_correctness = (
+        sum(1 for detail in produced if detail["answer_correct"]) / len(produced) if produced else None
+    )
     metrics = ranking_metrics(
         [
             {
@@ -236,7 +246,10 @@ def run(top_k: int = TOP_K, threshold: float = THRESHOLD, mode: str | None = Non
         "started_at": started,
         "finished_at": finished,
         "retrieval_hit_rate": hits / total,
-        "answer_correctness": correct / total,
+        "answer_correctness": answer_correctness,
+        "answer_coverage": (answered / total) if total else None,
+        "answers_answered": answered,
+        "answers_unavailable": unavailable,
         "top1_accuracy": (metrics["top1"] / metrics["ranked_cases"]) if metrics["ranked_cases"] else None,
         "mrr": metrics["mrr"],
         "cases_total": total,
@@ -257,6 +270,8 @@ def run(top_k: int = TOP_K, threshold: float = THRESHOLD, mode: str | None = Non
             " answer_correctness = %(answer_correctness)s, cases_total = %(cases_total)s, top_k = %(top_k)s,"
             " threshold = %(threshold)s, answer_model = %(answer_model)s, embed_model = %(embed_model)s,"
             " retrieval_mode = %(retrieval_mode)s, top1_accuracy = %(top1_accuracy)s, mrr = %(mrr)s,"
+            " answers_answered = %(answers_answered)s, answers_unavailable = %(answers_unavailable)s,"
+            " answer_coverage = %(answer_coverage)s,"
             " detail = %(detail)s, status = 'finished', cases_done = %(cases_done)s where id = %(id)s",
             {**run_row, "detail": json.dumps(run_row["detail"]), "id": run_id, "cases_done": len(details)},
         )
@@ -272,6 +287,7 @@ if __name__ == "__main__":
         f"retrieval hit rate {result['retrieval_hit_rate'] * 100:.1f}% | "
         f"top-1 {None if result['top1_accuracy'] is None else round(result['top1_accuracy'] * 100, 1)}% | "
         f"MRR {None if result['mrr'] is None else round(result['mrr'], 3)} | "
-        f"answer correctness {result['answer_correctness'] * 100:.1f}% | "
+        f"answer correctness {None if result['answer_correctness'] is None else round(result['answer_correctness'] * 100, 1)}%"
+        f" over {result['answers_answered']} of {result['cases_total']} answered | "
         f"{result['cases_total']} cases in {time.perf_counter() - began:.1f}s"
     )

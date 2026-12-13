@@ -156,6 +156,11 @@ alter table rag_eval_runs add column if not exists mrr double precision;
 -- cases not yet reached instead of the whole run, and the duration of a partial run
 -- is still a recorded fact.
 alter table rag_eval_runs add column if not exists status text not null default 'finished';
+-- How many cases actually got an answer. Without this a run where the provider was
+-- unavailable reads as "the answers were wrong" instead of "there were no answers".
+alter table rag_eval_runs add column if not exists answers_answered int not null default 0;
+alter table rag_eval_runs add column if not exists answers_unavailable int not null default 0;
+alter table rag_eval_runs add column if not exists answer_coverage double precision;
 alter table rag_eval_runs add column if not exists cases_done int not null default 0;
 
 create table if not exists rag_eval_case_results (
