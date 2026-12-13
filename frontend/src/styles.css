@@ -114,3 +114,49 @@ a { color: var(--accent); }
   .ask-row { flex-direction: column; }
   .hero h1 { font-size: 22px; }
 }
+
+/* Below 600px a five-column table is a horizontal scrollbar with a table inside
+   it. Rows become cards, each cell labelled by its column. */
+@media (max-width: 600px) {
+  .table-wrap { overflow-x: visible; }
+  table.rt { display: block; }
+  table.rt thead { display: none; }
+  table.rt tbody { display: flex; flex-direction: column; gap: 10px; }
+  table.rt tr {
+    display: block;
+    background: var(--panel-2);
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    padding: 11px 13px;
+  }
+  table.rt td {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: 12px;
+    padding: 3px 0;
+    border: none;
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  table.rt td::before {
+    content: attr(data-label);
+    flex: none;
+    font-size: 10px;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: var(--faint);
+  }
+  table.rt td.rt-lead {
+    display: block;
+    font-weight: 600;
+    padding-bottom: 6px;
+    border-bottom: 1px solid var(--line);
+    margin-bottom: 5px;
+  }
+  table.rt td.rt-lead::before { content: none; }
+  .passage-head { flex-wrap: wrap; }
+  .passage-meta { flex-basis: 100%; order: 2; }
+  .sim { order: 1; margin-left: 34px; }
+  .hero-stats .stat { min-width: 0; flex: 1 1 88px; }
+}

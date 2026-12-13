@@ -302,18 +302,18 @@ export default function App() {
                 <span className="stat-value tiny">{new Date(evaluation.finished_at).toLocaleString()}</span></div>
             </div>
             <div className="table-wrap">
-              <table>
+              <table className="rt">
                 <thead>
                   <tr><th>Question</th><th>Expected source</th><th>Hit</th><th>Correct</th><th>Top source</th></tr>
                 </thead>
                 <tbody>
                   {evaluation.detail.cases.map((item, index) => (
                     <tr key={index}>
-                      <td>{item.question}</td>
-                      <td className="mono tiny">{item.expected_source}</td>
-                      <td>{item.retrieval_hit ? <span className="yes">yes</span> : <span className="no">no</span>}</td>
-                      <td>{item.answer_correct ? <span className="yes">yes</span> : <span className="no">no</span>}</td>
-                      <td className="tiny muted">{item.top_source}</td>
+                      <td className="rt-lead">{item.question}</td>
+                      <td className="mono tiny" data-label="Expected source">{item.expected_source || 'none (must refuse)'}</td>
+                      <td data-label="Retrieval hit">{item.retrieval_hit ? <span className="yes">yes</span> : <span className="no">no</span>}</td>
+                      <td data-label="Answer correct">{item.answer_correct ? <span className="yes">yes</span> : <span className="no">no</span>}</td>
+                      <td className="tiny muted" data-label="Top source">{item.top_source || 'none above threshold'}</td>
                     </tr>
                   ))}
                 </tbody>
@@ -343,14 +343,14 @@ export default function App() {
         </p>
         {showCorpus && corpus ? (
           <div className="table-wrap">
-            <table>
+            <table className="rt">
               <thead><tr><th>Document</th><th>Source path</th><th>Chunks</th></tr></thead>
               <tbody>
                 {corpus.documents.map((document) => (
                   <tr key={document.source_path}>
-                    <td><a href={document.url} target="_blank" rel="noreferrer">{document.title}</a></td>
-                    <td className="mono tiny">{document.source_path}</td>
-                    <td>{document.chunks}</td>
+                    <td className="rt-lead"><a href={document.url} target="_blank" rel="noreferrer">{document.title}</a></td>
+                    <td className="mono tiny" data-label="Source path">{document.source_path}</td>
+                    <td data-label="Chunks">{document.chunks}</td>
                   </tr>
                 ))}
               </tbody>
