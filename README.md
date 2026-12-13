@@ -142,6 +142,24 @@ cd frontend && npm install && npm run dev      # proxies /api to localhost:8000
 python -m pytest tests -q
 ```
 
+The database tests need `DATABASE_URL`; without it they skip rather than fail, so a
+machine with no database reports 23 passed and 14 skipped.
+
+### Frontend end-to-end check
+
+`frontend/e2e/verify.mjs` drives the real page with Playwright: it scopes a
+question, filters by heading, runs a comparison, saves and re-runs a test query,
+adds and removes an evaluation case, and measures horizontal overflow at 320, 390,
+768 and 1440. Anything it creates it deletes, so it is safe to point at a deployed
+API.
+
+```bash
+cd frontend && BASE=http://localhost:5173 npm run verify
+```
+
+It exits non-zero on the first assertion that fails and writes screenshots to
+`/tmp/rag-verify` (override with `OUT`).
+
 Chunking (heading paths, offsets, windowing, folding), citation parsing, the
 no-key path, and the API contract: a below-threshold question must refuse without
 calling the answer model, an above-threshold question must return passages with
