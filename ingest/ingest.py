@@ -38,12 +38,16 @@ def main() -> int:
     parser.add_argument("--sha", required=True)
     parser.add_argument("--batch", type=int, default=128)
     parser.add_argument("--reset", action="store_true", help="drop the corpus and re-ingest from scratch")
+    parser.add_argument("--paths", default="", help="comma separated relative paths to ingest instead of the whole corpus")
     parser.add_argument("--shard", type=int, default=0, help="which slice of the files to ingest")
     parser.add_argument("--shards", type=int, default=1, help="how many slices to split the files into")
     args = parser.parse_args()
 
     root = Path(args.docs)
     files = sorted(path for path in root.rglob("*.md"))
+    if args.paths:
+        wanted = {item.strip() for item in args.paths.split(",") if item.strip()}
+        files = [path for path in files if path.relative_to(root).as_posix() in wanted]
     if args.shards > 1:
         files = [path for index, path in enumerate(files) if index % args.shards == args.shard]
     if not files:
