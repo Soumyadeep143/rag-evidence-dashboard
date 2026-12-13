@@ -91,12 +91,23 @@ class CollectionRequest(BaseModel):
 
 
 def _database_error(exc: Exception) -> HTTPException:
-    print(f"database unavailable: {type(exc).__name__}: {exc}", flush=True)
+    """Connectivity is a 503 the visitor can retry; a broken query is our defect."""
+    import psycopg
+
+    print(f"corpus query failed: {type(exc).__name__}: {exc}", flush=True)
+    if isinstance(exc, (psycopg.OperationalError, psycopg.InterfaceError)):
+        return HTTPException(
+            status_code=503,
+            detail={
+                "error": "database_unavailable",
+                "message": "The corpus database is not reachable right now, so nothing can be retrieved.",
+            },
+        )
     return HTTPException(
-        status_code=503,
+        status_code=500,
         detail={
-            "error": "database_unavailable",
-            "message": "The corpus database is not reachable right now, so nothing can be retrieved.",
+            "error": "corpus_query_failed",
+            "message": "The corpus query failed inside the service. This is a defect here, not a problem with your request.",
         },
     )
 

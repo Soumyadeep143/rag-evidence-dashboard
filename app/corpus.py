@@ -96,7 +96,7 @@ def list_documents(collection: str | None = None) -> list[dict]:
             "select d.id, c.name, d.title, d.source_path, d.url, d.licence, d.chunk_count, d.status,"
             " d.content_hash, d.byte_size, d.failure_reason, d.embedding_version, d.updated_at"
             " from rag_documents d left join rag_collections c on c.id = d.collection_id"
-            " where (%(collection)s is null or c.name = %(collection)s)"
+            " where (%(collection)s::text is null or c.name = %(collection)s::text)"
             " order by d.id desc",
             {"collection": collection},
         ).fetchall()

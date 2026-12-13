@@ -76,3 +76,13 @@ def test_consistency_check_reports_no_issue_for_a_fresh_upload(collection_name):
     assert [issue for issue in report["issues"] if issue["kind"] == "indexed_without_chunks"] == []
     assert [issue for issue in report["issues"] if issue["kind"] == "chunk_count_mismatch"] == []
     assert created["document"]["status"] == "indexed"
+
+
+def test_document_listing_works_with_and_without_a_collection_filter(collection_name):
+    """Regression: an untyped NULL parameter made this query fail with a 500."""
+    corpus.upload_document({"title": "Listing probe", "text": DOC.replace("widget", "sprocket"), "collection": collection_name})
+    everything = corpus.list_documents()
+    assert any(document["title"] == "Listing probe" for document in everything)
+    filtered = corpus.list_documents(collection_name)
+    assert [document["title"] for document in filtered] == ["Listing probe"]
+    assert filtered[0]["status"] == "indexed"
