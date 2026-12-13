@@ -1,0 +1,117 @@
+"""Run the labelled eval against the live retrieval and answer path.
+
+Numbers are measured here and stored in Postgres with a timestamp, so the
+dashboard shows the result of an actual execution, never a constant.
+"""
+from __future__ import annotations
+
+import json
+import sys
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from app import answer as answer_mod  # noqa: E402
+from app import db, retrieve  # noqa: E402
+from app.config import ANSWER_MODEL, EMBED_MODEL, THRESHOLD, TOP_K  # noqa: E402
+from app.embed import embed_query  # noqa: E402
+
+CASES = Path(__file__).with_name("cases.json")
+
+
+def _facts_present(answer_text: str, facts: list[str]) -> bool:
+    lowered = (answer_text or "").lower()
+    return bool(facts) and all(fact.lower() in lowered for fact in facts)
+
+
+def run(top_k: int = TOP_K, threshold: float = THRESHOLD) -> dict:
+    cases = json.loads(CASES.read_text())
+    started = datetime.now(timezone.utc)
+    details = []
+    hits = 0
+    correct = 0
+    for case in cases:
+        question = case["question"]
+        vector = embed_query(question)
+        with db.connection() as conn:
+            found = retrieve.search(conn, vector, top_k)
+        above = [hit for hit in found if hit["similarity"] >= threshold]
+        sources = [hit["source_path"] for hit in above]
+        best = found[0]["similarity"] if found else 0.0
+
+        if case.get("expect_no_evidence"):
+            retrieval_hit = not above
+            generated = {"status": "no_evidence", "answer": None, "citations": []}
+            answer_correct = retrieval_hit
+        else:
+            retrieval_hit = case["expected_source"] in sources
+            generated = answer_mod.generate(question, above) if above else {
+                "status": "no_evidence",
+                "answer": None,
+                "citations": [],
+            }
+            answer_correct = generated.get("status") == "answered" and _facts_present(
+                generated.get("answer") or "", case.get("required_facts", [])
+            )
+        hits += 1 if retrieval_hit else 0
+        correct += 1 if answer_correct else 0
+        details.append(
+            {
+                "id": case["id"],
+                "question": question,
+                "expected_source": case["expected_source"],
+                "top_source": sources[0] if sources else None,
+                "retrieved_sources": sources,
+                "best_similarity": round(best, 4),
+                "retrieval_hit": bool(retrieval_hit),
+                "answer_correct": bool(answer_correct),
+                "answer_status": generated.get("status"),
+                "answer": generated.get("answer"),
+                "citations": generated.get("citations", []),
+                "required_facts": case.get("required_facts", []),
+                "expect_no_evidence": bool(case.get("expect_no_evidence")),
+            }
+        )
+        print(
+            f"{case['id']:<18} hit={str(bool(retrieval_hit)):<5} correct={str(bool(answer_correct)):<5}"
+            f" best={best:.3f} status={generated.get('status')}",
+            flush=True,
+        )
+    finished = datetime.now(timezone.utc)
+    total = len(cases)
+    run_row = {
+        "started_at": started,
+        "finished_at": finished,
+        "retrieval_hit_rate": hits / total,
+        "answer_correctness": correct / total,
+        "cases_total": total,
+        "top_k": top_k,
+        "threshold": threshold,
+        "answer_model": ANSWER_MODEL if answer_mod.GROQ_API_KEY else "none (retrieval only)",
+        "embed_model": EMBED_MODEL,
+        "detail": {"cases": details},
+    }
+    with db.connection() as conn:
+        row = conn.execute(
+            "insert into rag_eval_runs (started_at, finished_at, retrieval_hit_rate,"
+            " answer_correctness, cases_total, top_k, threshold, answer_model, embed_model, detail)"
+            " values (%(started_at)s, %(finished_at)s, %(retrieval_hit_rate)s,"
+            " %(answer_correctness)s, %(cases_total)s, %(top_k)s, %(threshold)s,"
+            " %(answer_model)s, %(embed_model)s, %(detail)s) returning id",
+            {**run_row, "detail": json.dumps(run_row["detail"])},
+        ).fetchone()
+        conn.commit()
+    run_row["id"] = int(row[0])
+    return run_row
+
+
+if __name__ == "__main__":
+    began = time.perf_counter()
+    result = run()
+    print(
+        f"retrieval hit rate {result['retrieval_hit_rate'] * 100:.1f}% | "
+        f"answer correctness {result['answer_correctness'] * 100:.1f}% | "
+        f"{result['cases_total']} cases in {time.perf_counter() - began:.1f}s"
+    )

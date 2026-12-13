@@ -1,0 +1,112 @@
+"""Answer generation with mandatory citations.
+
+The model is only allowed to answer from the passages it was given, and every
+citation it writes is checked against the passage numbers that exist. An answer
+with no valid citation is reported as unsupported rather than shown as fact.
+"""
+from __future__ import annotations
+
+import re
+import time
+
+import httpx
+
+from .config import ANSWER_MODEL, GROQ_API_KEY, GROQ_BASE
+
+SYSTEM = (
+    "You answer questions using only the numbered passages provided. "
+    "Cite the passage number in square brackets immediately after every claim, "
+    "for example [1] or [2][3]. Never use outside knowledge. "
+    "If the passages do not answer the question, reply exactly: "
+    "INSUFFICIENT_EVIDENCE and nothing else. "
+    "Keep the answer under 120 words, plain prose, no headings, no bullet lists."
+)
+
+CITATION = re.compile(r"\[(\d{1,2})\]")
+
+
+def build_user_prompt(question: str, passages: list[dict]) -> str:
+    blocks = []
+    for index, passage in enumerate(passages, start=1):
+        heading = passage.get("heading_path") or passage.get("document", "")
+        blocks.append(f"[{index}] {passage['document']} — {heading}\n{passage['text'].strip()}")
+    joined = "\n\n".join(blocks)
+    return f"Passages:\n\n{joined}\n\nQuestion: {question}"
+
+
+def parse_citations(answer: str, passage_count: int) -> list[int]:
+    seen: list[int] = []
+    for match in CITATION.finditer(answer):
+        number = int(match.group(1))
+        if 1 <= number <= passage_count and number not in seen:
+            seen.append(number)
+    return seen
+
+
+def generate(question: str, passages: list[dict], timeout: float = 45.0) -> dict:
+    if not GROQ_API_KEY:
+        return {
+            "answer": None,
+            "status": "no_answer_model",
+            "citations": [],
+            "model": ANSWER_MODEL,
+            "answer_ms": 0,
+            "note": "No GROQ_API_KEY is configured, so only retrieval ran.",
+        }
+    payload = {
+        "model": ANSWER_MODEL,
+        "temperature": 0,
+        "max_tokens": 700,
+        "messages": [
+            {"role": "system", "content": SYSTEM},
+            {"role": "user", "content": build_user_prompt(question, passages)},
+        ],
+    }
+    started = time.perf_counter()
+    with httpx.Client(timeout=timeout) as client:
+        response = client.post(
+            f"{GROQ_BASE}/chat/completions",
+            headers={"Authorization": f"Bearer {GROQ_API_KEY}"},
+            json=payload,
+        )
+    elapsed = int((time.perf_counter() - started) * 1000)
+    if response.status_code != 200:
+        return {
+            "answer": None,
+            "status": "answer_failed",
+            "citations": [],
+            "model": ANSWER_MODEL,
+            "answer_ms": elapsed,
+            "note": f"The answer model returned HTTP {response.status_code}.",
+        }
+    body = response.json()
+    text = (body["choices"][0]["message"]["content"] or "").strip()
+    citations = parse_citations(text, len(passages))
+    if text.strip() == "INSUFFICIENT_EVIDENCE":
+        return {
+            "answer": None,
+            "status": "insufficient",
+            "citations": [],
+            "model": ANSWER_MODEL,
+            "answer_ms": elapsed,
+            "usage": body.get("usage"),
+            "note": "The model judged the retrieved passages insufficient to answer.",
+        }
+    if not citations:
+        return {
+            "answer": text,
+            "status": "uncited",
+            "citations": [],
+            "model": ANSWER_MODEL,
+            "answer_ms": elapsed,
+            "usage": body.get("usage"),
+            "note": "The model answered without citing any retrieved passage, so this answer is not supported by the evidence shown.",
+        }
+    return {
+        "answer": text,
+        "status": "answered",
+        "citations": citations,
+        "model": ANSWER_MODEL,
+        "answer_ms": elapsed,
+        "usage": body.get("usage"),
+    }

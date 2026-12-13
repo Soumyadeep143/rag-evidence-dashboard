@@ -1,0 +1,12 @@
+[
+  {"id": "deps-yield", "question": "How do dependencies with yield work?", "expected_source": "tutorial/dependencies/dependencies-with-yield.md", "required_facts": ["yield", "after"]},
+  {"id": "body-model", "question": "How do I declare a request body using a Pydantic model?", "expected_source": "tutorial/body.md", "required_facts": ["BaseModel"]},
+  {"id": "response-headers", "question": "How do I add a custom header to a response?", "expected_source": "advanced/response-headers.md", "required_facts": ["headers"]},
+  {"id": "testing", "question": "How do I write tests for my FastAPI application?", "expected_source": "tutorial/testing.md", "required_facts": ["TestClient"]},
+  {"id": "status-code", "question": "How do I change the HTTP status code of a response?", "expected_source": "advanced/response-change-status-code.md", "required_facts": ["status_code"]},
+  {"id": "response-directly", "question": "How do I return a response directly instead of a Pydantic model?", "expected_source": "advanced/response-directly.md", "required_facts": ["Response"]},
+  {"id": "numeric-validation", "question": "How do I validate a numeric path parameter with a minimum and maximum value?", "expected_source": "tutorial/path-params-numeric-validations.md", "required_facts": ["ge", "le"]},
+  {"id": "oauth-scopes", "question": "How do OAuth2 scopes work in a dependency?", "expected_source": "advanced/security/oauth2-scopes.md", "required_facts": ["scope"]},
+  {"id": "middleware", "question": "What does middleware do and when does it run?", "expected_source": "advanced/middleware.md", "required_facts": ["middleware"]},
+  {"id": "no-evidence", "question": "What is the recommended tyre pressure for a 1998 Honda Civic?", "expected_source": null, "required_facts": [], "expect_no_evidence": true}
+]
