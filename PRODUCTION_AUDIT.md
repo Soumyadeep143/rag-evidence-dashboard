@@ -114,3 +114,12 @@ first pass held up; these are the gaps that survived it.
 | The Vercel project did not deploy either commit pushed in this pass while Render deployed both | P1 — release path | OPEN: needs a GitHub or Vercel session; the GitHub password in the vault is rejected by GitHub, so the check is with the user |
 
 Status vocabulary unchanged: PASS, FAIL, MISSING, BLOCKED, NOT APPLICABLE.
+
+## Limits a reader should know before deploying this
+
+| Limit | Measured | Consequence |
+| --- | --- | --- |
+| One worker on a free instance | answer calls serialised; 50-case eval took 9 m 36 s | an eval run degrades interactive writes: 502 from the proxy and stale list reloads were observed during one |
+| Upload latency vs the proxy | a live upload returned 502 while the ingest completed | the caller sees a failure for work that succeeded; the stuck-processing sweep closes the interrupted case |
+| Dense-only default | hybrid is implemented and opt-in, not measured better | no claim is made that hybrid improves anything on this corpus |
+| Hit rate is at k=6 | top-1 is 0.735 on fifty cases | the hit rate alone overstates retrieval quality; quote k and the ranking metrics with it |

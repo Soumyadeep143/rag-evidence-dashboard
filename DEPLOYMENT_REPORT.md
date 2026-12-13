@@ -88,6 +88,17 @@ No new variable is required for this pass. `python-multipart` was added to
 
 - One free Render instance, one uvicorn worker. Answer-model calls are serialised
   behind a lock; the answer cache is per process.
+- **A fifty-case eval run and interactive use do not coexist on this instance.**
+  Measured 2026-12-14: with a fifty-case eval running (9 m 36 s, answer calls
+  serialised and embeddings saturating the CPU), a Playwright pass against the live
+  site saw a 502 from the platform proxy and two writes whose list reloads came back
+  stale. The same pass against a local API on a real Postgres, and against the live
+  site on an idle instance, is the acceptance test. The fix is a paid instance with
+  more than one worker, or running the eval out of process; both are deployment
+  decisions, not code.
+- An upload of a new document can also return 502 from the proxy while the ingestion
+  completes server side. A document left in `processing` by an interruption is now
+  reported by the consistency check and closed out at the next startup.
 - Write rate limiting is in-process, per instance, per client address. It is a
   guard against a runaway script, not a distributed quota.
 - No custom domain, no alerting, no uptime monitor. `/health` exists for one to be
