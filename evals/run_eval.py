@@ -98,6 +98,7 @@ def _load_cases() -> list[dict]:
                 "expected_source": row["expected_source"],
                 "required_facts": row["required_facts"],
                 "expect_no_evidence": row["must_refuse"],
+                "suite": row.get("suite", "seed"),
             }
             for row in rows
         ]

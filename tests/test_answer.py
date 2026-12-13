@@ -56,3 +56,26 @@ def test_ranking_metrics_ignore_cases_with_no_expected_source():
 
     metrics = ranking_metrics([{"expected_source": "", "sources": ["x.md"]}])
     assert metrics == {"ranked_cases": 0, "top1": 0, "mrr": None}
+
+
+def test_suite_metrics_group_by_suite_and_keep_the_groups_apart():
+    """A bigger dataset must show up as two measured groups, not one blended number."""
+    import sys
+    from pathlib import Path
+
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    from evals.run_eval import _suite_metrics
+
+    details = [
+        {"suite": "seed", "expected_source": "a.md", "retrieved_sources": ["a.md"], "retrieval_hit": True,
+         "answer_correct": True, "expect_no_evidence": False},
+        {"suite": "expanded", "expected_source": "b.md", "retrieved_sources": ["c.md", "b.md"], "retrieval_hit": True,
+         "answer_correct": False, "expect_no_evidence": False},
+        {"suite": "expanded", "expected_source": "d.md", "retrieved_sources": ["e.md"], "retrieval_hit": False,
+         "answer_correct": False, "expect_no_evidence": False},
+    ]
+    metrics = _suite_metrics(details)
+    assert metrics["seed"]["cases"] == 1 and metrics["seed"]["top1_accuracy"] == 1.0
+    assert metrics["expanded"]["cases"] == 2
+    assert metrics["expanded"]["top1_accuracy"] == 0.0
+    assert round(metrics["expanded"]["mrr"], 4) == 0.25
