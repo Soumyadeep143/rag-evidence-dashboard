@@ -1,0 +1,122 @@
+# Retrieval evidence dashboard
+
+Ask a question about a real corpus, get an answer, and check the answer against
+the exact passages that produced it. The retrieval step is the product here: every
+answer sits beside the chunks that were retrieved, each with its source document,
+heading, character range in that document and cosine similarity.
+
+- Frontend: <https://rag-evidence.vercel.app>
+- API: <https://rag-evidence-api.onrender.com/docs>
+
+## The corpus
+
+The FastAPI documentation source, read from
+[fastapi/fastapi](https://github.com/fastapi/fastapi) at commit
+`a11076c7e22a1d756f3641e7e4a8d8b4b886b229` (MIT licence). 145 markdown source
+files, 1192 chunks. Every chunk stores its file path, the heading path inside that
+file and its character offsets, and every document stores the URL of the rendered
+page, so a reader can open the original and check the passage.
+
+Re-ingest (needs `DATABASE_URL`):
+
+```bash
+git clone --depth 1 https://github.com/fastapi/fastapi /tmp/fastapi
+python ingest/ingest.py --docs /tmp/fastapi/docs/en/docs --sha <commit> --reset
+```
+
+## How it works
+
+1. `app/chunking.py` splits markdown on headings, then windows long sections at
+   ~900 characters on paragraph boundaries with overlap. Short sections fold into
+   the previous chunk instead of shipping a stub.
+2. `app/embed.py` embeds with `BAAI/bge-small-en-v1.5` through fastembed (ONNX,
+   384 dimensions, no API key, runs on CPU inside the API process).
+3. `app/retrieve.py` ranks chunks by cosine similarity in pgvector
+   (`embedding <=> query`), top 6 by default.
+4. If the best hit is below the relevance threshold the API returns
+   `status: no_evidence` and never calls the answer model. The dashboard says
+   nothing cleared the bar and shows the scores.
+5. Above the threshold, `app/answer.py` asks `openai/gpt-oss-120b` on Groq to
+   answer only from the numbered passages and cite them. Citations are parsed and
+   checked against the passages that exist; an answer with no valid citation comes
+   back as `status: uncited` and is shown as unsupported, not as fact.
+
+### The threshold is measured, not guessed
+
+With this embedding model on this corpus, questions the corpus answers score
+0.76-0.83 on the top hit, and questions it cannot answer score 0.49-0.57. The
+default threshold is **0.65**, inside that gap. Unrelated questions that still
+retrieve plausible-looking passages are caught a second way: the model is told to
+reply `INSUFFICIENT_EVIDENCE` when the passages do not answer, and that outcome is
+reported as `insufficient` rather than answered.
+
+## Eval panel
+
+`evals/cases.json` holds ten labelled questions: nine with an expected source file
+and required facts, plus one the corpus cannot answer. `evals/run_eval.py` runs
+each one through the same retrieval and answer path, measures whether the expected
+source was retrieved above the threshold and whether the answer contained the
+required facts, then stores the run in Postgres with a timestamp. The dashboard
+reads the stored run and can trigger a fresh one; the numbers on the page are
+whatever the last real execution produced.
+
+```bash
+python evals/run_eval.py
+```
+
+## API
+
+| Method | Path | What it does |
+| --- | --- | --- |
+| GET | `/health` | corpus size, models, threshold, whether an answer model is configured |
+| GET | `/corpus` | ingested documents with source paths and chunk counts |
+| POST | `/ask` | `{question}` -> answer, citations, passages with scores and provenance |
+| POST | `/eval/run` | execute the labelled eval now and store the result |
+| GET | `/eval/latest` | the most recent stored eval run |
+
+## Frontend
+
+`frontend/` is a Vite + React app. It calls `/api/*` on its own origin and the host
+rewrites that to the API, so no cross-origin request is made.
+
+```bash
+cd frontend && npm install && npm run dev      # proxies /api to localhost:8000
+```
+
+## Deploy notes
+
+- **API**: Render web service from this repo, build `pip install -r requirements.txt`,
+  start `uvicorn app.main:app --host 0.0.0.0 --port $PORT`, health check `/health`.
+  Env: `DATABASE_URL` (Supabase pooler URL), `GROQ_API_KEY`, optional
+  `RELEVANCE_THRESHOLD` and `TOP_K`.
+- The embedding model downloads on first use (~130 MB) and is cached in the
+  container. On a free instance the first request after a cold start pays that
+  download plus model load, roughly 20-30 seconds.
+- **Database**: any Postgres with the `vector` extension. The app creates its
+  tables and an HNSW index on first run.
+- **Frontend**: Vercel, root `frontend`. `frontend/vercel.json` rewrites
+  `/api/:path*` to the Render API, so the API needs no CORS middleware.
+
+## Tests
+
+```bash
+python -m pytest tests -q
+```
+
+Chunking (heading paths, offsets, windowing, folding), citation parsing, the
+no-key path, and the API contract: a below-threshold question must refuse without
+calling the answer model, an above-threshold question must return passages with
+provenance, and an embedding failure must surface as a 503.
+
+## Limits
+
+- Dense retrieval only, no lexical search: an exact rare token can rank below a
+  paraphrase.
+- Chunks are cut on headings and paragraph boundaries; a fact split across a
+  boundary can be retrieved half-visible.
+- Similarity is a cosine score from one embedding model. It is comparable inside
+  this corpus, not across models, and it is not a calibrated probability.
+- Citations are checked for existence, not for whether they support each sentence.
+  The eval's answer check looks for required phrases, so a correct paraphrase
+  worded differently counts as a miss.
+- The corpus is a snapshot at one commit and does not update itself.
