@@ -3,20 +3,44 @@ from __future__ import annotations
 
 import threading
 import time
-from datetime import datetime, timezone
+import uuid
+from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel, Field
 
 from . import answer as answer_mod
+from . import corpus as corpus_mod
 from . import db, retrieve
-from .config import ANSWER_MODEL, CORPUS_LICENCE, CORPUS_NAME, EMBED_MODEL, THRESHOLD, TOP_K
+from .config import (
+    ANSWER_MODEL,
+    CHUNK_MAX,
+    CHUNK_MIN,
+    CHUNK_OVERLAP,
+    CHUNK_TARGET,
+    CORPUS_LICENCE,
+    CORPUS_NAME,
+    EMBED_MODEL,
+    EMBED_VERSION,
+    THRESHOLD,
+    TOP_K,
+)
 from .embed import embed_query
 
-app = FastAPI(title="Retrieval evidence dashboard", version="1.0.0")
 
-# A demo visitor refreshing a question should not spend quota twice. Only
-# successful answers are cached, so a failure is never replayed as an answer.
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    try:
+        db.init_schema()
+        corpus_mod.ensure_default_collection()
+        corpus_mod.adopt_orphan_documents()
+    except Exception as exc:  # the service still starts and /health reports it
+        print(f"startup schema step failed: {type(exc).__name__}: {exc}", flush=True)
+    yield
+
+
+app = FastAPI(title="Retrieval evidence dashboard", version="1.1.0", lifespan=lifespan)
+
 _CACHE: dict[str, tuple[float, dict]] = {}
 _CACHE_LOCK = threading.Lock()
 CACHE_TTL_SECONDS = 120
@@ -46,15 +70,44 @@ def _cache_put(key: str, payload: dict) -> None:
 class AskRequest(BaseModel):
     question: str = Field(min_length=3, max_length=500)
     top_k: int | None = Field(default=None, ge=1, le=12)
+    retrieve_only: bool = Field(
+        default=False, description="Return the retrieved passages and skip answer generation."
+    )
+
+
+class UploadRequest(BaseModel):
+    title: str = Field(min_length=2, max_length=200)
+    text: str = Field(min_length=40)
+    collection: str | None = Field(default=None, max_length=80)
+    source_path: str | None = Field(default=None, max_length=300)
+    licence: str | None = Field(default=None, max_length=120)
+    url: str | None = Field(default=None, max_length=500)
+
+
+class CollectionRequest(BaseModel):
+    name: str = Field(min_length=2, max_length=80)
+    description: str = Field(default="", max_length=300)
+    licence: str = Field(default="", max_length=120)
+
+
+def _database_error(exc: Exception) -> HTTPException:
+    print(f"database unavailable: {type(exc).__name__}: {exc}", flush=True)
+    return HTTPException(
+        status_code=503,
+        detail={
+            "error": "database_unavailable",
+            "message": "The corpus database is not reachable right now, so nothing can be retrieved.",
+        },
+    )
 
 
 @app.get("/health")
 def health() -> dict:
-    stats = {}
+    stats: dict = {}
     error = None
     try:
         stats = db.corpus_stats()
-    except Exception as exc:  # surfaced instead of hidden
+    except Exception as exc:
         error = f"{type(exc).__name__}: {exc}"
     return {
         "status": "ok" if error is None else "degraded",
@@ -63,6 +116,7 @@ def health() -> dict:
         "documents": stats.get("documents"),
         "chunks": stats.get("chunks"),
         "embed_model": EMBED_MODEL,
+        "embed_version": EMBED_VERSION,
         "answer_model": ANSWER_MODEL,
         "answer_enabled": bool(answer_mod.GROQ_API_KEY),
         "threshold": THRESHOLD,
@@ -71,30 +125,136 @@ def health() -> dict:
     }
 
 
+@app.get("/config")
+def retrieval_config() -> dict:
+    stats: dict = {}
+    try:
+        stats = db.corpus_stats()
+    except Exception:
+        stats = {}
+    return {
+        "threshold": THRESHOLD,
+        "top_k": TOP_K,
+        "embedding": {
+            "model": EMBED_MODEL,
+            "version": EMBED_VERSION,
+            "dimensions": 384,
+            "runtime": "fastembed ONNX, CPU",
+        },
+        "chunking": {
+            "strategy": "markdown headings, then paragraph windows",
+            "target_chars": CHUNK_TARGET,
+            "max_chars": CHUNK_MAX,
+            "min_chars": CHUNK_MIN,
+            "overlap_chars": CHUNK_OVERLAP,
+            "short_sections": "folded into the previous chunk",
+        },
+        "answer": {
+            "model": ANSWER_MODEL,
+            "enabled": bool(answer_mod.GROQ_API_KEY),
+            "temperature": 0,
+            "max_tokens": 700,
+        },
+        "corpus": {"documents": stats.get("documents"), "chunks": stats.get("chunks")},
+    }
+
+
 @app.get("/corpus")
 def corpus() -> dict:
-    with db.connection() as conn:
-        rows = conn.execute(
-            "select source_path, title, url, chunk_count from rag_documents order by source_path"
-        ).fetchall()
+    try:
+        documents = corpus_mod.list_documents()
+    except Exception as exc:
+        raise _database_error(exc) from exc
     return {
         "corpus": CORPUS_NAME,
         "licence": CORPUS_LICENCE,
         "documents": [
-            {"source_path": r[0], "title": r[1], "url": r[2], "chunks": int(r[3])} for r in rows
+            {
+                "id": document["id"],
+                "collection": document["collection"],
+                "source_path": document["source_path"],
+                "title": document["title"],
+                "url": document["url"],
+                "chunks": document["chunks"],
+                "status": document["status"],
+            }
+            for document in documents
         ],
     }
+
+
+@app.get("/collections")
+def collections() -> dict:
+    try:
+        return {"collections": corpus_mod.list_collections()}
+    except Exception as exc:
+        raise _database_error(exc) from exc
+
+
+@app.post("/collections")
+def create_collection(payload: CollectionRequest) -> dict:
+    try:
+        return {"collection": corpus_mod.ensure_default_collection(payload.name)}
+    except Exception as exc:
+        raise _database_error(exc) from exc
+
+
+@app.get("/documents")
+def documents(collection: str | None = None) -> dict:
+    try:
+        return {"documents": corpus_mod.list_documents(collection)}
+    except Exception as exc:
+        raise _database_error(exc) from exc
+
+
+@app.post("/documents")
+def upload_document(payload: UploadRequest) -> dict:
+    try:
+        return corpus_mod.upload_document(payload.model_dump())
+    except corpus_mod.CorpusError as exc:
+        raise HTTPException(status_code=exc.status_code, detail={"error": exc.code, "message": str(exc)}) from exc
+    except Exception as exc:
+        raise _database_error(exc) from exc
+
+
+@app.delete("/documents/{document_id}")
+def delete_document(document_id: int) -> dict:
+    try:
+        return corpus_mod.delete_document(document_id)
+    except corpus_mod.CorpusError as exc:
+        raise HTTPException(status_code=exc.status_code, detail={"error": exc.code, "message": str(exc)}) from exc
+    except Exception as exc:
+        raise _database_error(exc) from exc
+
+
+@app.get("/maintenance/consistency")
+def consistency() -> dict:
+    try:
+        return corpus_mod.consistency_check()
+    except Exception as exc:
+        raise _database_error(exc) from exc
+
+
+@app.get("/queries")
+def queries(limit: int = 20) -> dict:
+    try:
+        return {"queries": corpus_mod.recent_queries(max(1, min(limit, 100)))}
+    except Exception as exc:
+        raise _database_error(exc) from exc
 
 
 @app.post("/ask")
 def ask(payload: AskRequest) -> dict:
     question = payload.question.strip()
     top_k = payload.top_k or TOP_K
+    trace_id = uuid.uuid4().hex[:12]
     started = time.perf_counter()
     try:
         vector = embed_query(question)
     except Exception as exc:
-        raise HTTPException(status_code=503, detail=f"Embedding failed: {exc}") from exc
+        raise HTTPException(
+            status_code=503, detail={"error": "embedding_unavailable", "message": f"Embedding failed: {exc}"}
+        ) from exc
     embed_ms = int((time.perf_counter() - started) * 1000)
 
     search_started = time.perf_counter()
@@ -102,7 +262,7 @@ def ask(payload: AskRequest) -> dict:
         with db.connection() as conn:
             hits = retrieve.search(conn, vector, top_k)
     except Exception as exc:
-        raise HTTPException(status_code=503, detail=f"Retrieval failed: {exc}") from exc
+        raise _database_error(exc) from exc
     search_ms = int((time.perf_counter() - search_started) * 1000)
 
     best = hits[0]["similarity"] if hits else 0.0
@@ -123,6 +283,8 @@ def ask(payload: AskRequest) -> dict:
     ]
 
     result = {
+        "trace_id": trace_id,
+        "operation": "retrieval_only" if payload.retrieve_only else "answer_generation",
         "question": question,
         "threshold": THRESHOLD,
         "top_k": top_k,
@@ -140,6 +302,25 @@ def ask(payload: AskRequest) -> dict:
         ],
     }
 
+    def log(status: str, answer_ms: int = 0) -> None:
+        try:
+            corpus_mod.record_query(
+                {
+                    "trace_id": trace_id,
+                    "question": question,
+                    "operation": result["operation"],
+                    "status": status,
+                    "top_source": passages[0]["source_path"] if passages else None,
+                    "best_similarity": round(best, 4),
+                    "passage_count": len(passages),
+                    "embed_ms": embed_ms,
+                    "search_ms": search_ms,
+                    "answer_ms": answer_ms,
+                }
+            )
+        except Exception as exc:
+            print(f"query log write failed: {type(exc).__name__}: {exc}", flush=True)
+
     if not above:
         result.update(
             {
@@ -147,12 +328,25 @@ def ask(payload: AskRequest) -> dict:
                 "answer": None,
                 "citations": [],
                 "note": (
-                    f"Nothing in the corpus scored at or above the relevance threshold "
-                    f"({THRESHOLD}). No answer was generated, because there is no evidence "
-                    f"to support one. Best score was {round(best, 3)}."
+                    f"Nothing in the corpus scored at or above the relevance threshold ({THRESHOLD}). "
+                    "No answer was generated, because there is no evidence to support one. "
+                    f"Best score was {round(best, 3)}."
                 ),
             }
         )
+        log("no_evidence")
+        return result
+
+    if payload.retrieve_only:
+        result.update(
+            {
+                "status": "retrieved",
+                "answer": None,
+                "citations": [],
+                "note": "Retrieval only: the answer model was not called for this request.",
+            }
+        )
+        log("retrieved")
         return result
 
     cache_key = question.lower()
@@ -160,6 +354,7 @@ def ask(payload: AskRequest) -> dict:
     if cached is not None:
         result.update({**cached, "cached": True})
         result["timings"]["answer_ms"] = cached.get("answer_ms", 0)
+        log(cached["status"], cached.get("answer_ms", 0))
         return result
 
     generated = answer_mod.generate(question, passages)
@@ -187,18 +382,18 @@ def ask(payload: AskRequest) -> dict:
                 "retryable": False,
             },
         )
+    log(result["status"], result["timings"]["answer_ms"])
     return result
 
 
 @app.post("/eval/run")
 def eval_run() -> dict:
-    """Execute the labelled eval now and store the measured result."""
-    from evals.run_eval import run as run_eval  # imported lazily: pulls the embedder
+    from evals.run_eval import run as run_eval
 
     try:
         result = run_eval()
     except Exception as exc:
-        raise HTTPException(status_code=503, detail=f"Eval run failed: {exc}") from exc
+        raise HTTPException(status_code=503, detail={"error": "eval_failed", "message": str(exc)}) from exc
     result["started_at"] = result["started_at"].isoformat()
     result["finished_at"] = result["finished_at"].isoformat()
     return {"run": result}

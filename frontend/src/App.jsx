@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { API_BASE, UPSTREAM, api } from './api.js'
+import CorpusPanel from './CorpusPanel.jsx'
 
 const EXAMPLES = [
   'How do dependencies with yield work?',
@@ -81,6 +82,9 @@ export default function App() {
   const [evalError, setEvalError] = useState(null)
   const [corpus, setCorpus] = useState(null)
   const [showCorpus, setShowCorpus] = useState(false)
+  const [config, setConfig] = useState(null)
+  const [queries, setQueries] = useState([])
+  const [retrieveOnly, setRetrieveOnly] = useState(false)
   const answerRef = useRef(null)
 
   const loadHealth = useCallback(async () => {
@@ -107,6 +111,8 @@ export default function App() {
     loadHealth()
     loadEval()
     api.corpus().then(setCorpus).catch(() => setCorpus(null))
+    api.config().then(setConfig).catch(() => setConfig(null))
+    api.queries().then((payload) => setQueries(payload.queries || [])).catch(() => setQueries([]))
   }, [loadHealth, loadEval])
 
   const ask = async (event) => {
@@ -116,8 +122,9 @@ export default function App() {
     setAsking(true)
     setAskError(null)
     try {
-      const payload = await api.ask(text)
+      const payload = await api.ask(text, retrieveOnly)
       setResult(payload)
+      api.queries().then((data) => setQueries(data.queries || [])).catch(() => {})
       requestAnimationFrame(() => answerRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }))
     } catch (error) {
       setAskError(error.message)
@@ -195,9 +202,13 @@ export default function App() {
               autoComplete="off"
             />
             <button type="submit" className="btn btn-primary" disabled={asking || question.trim().length < 3}>
-              {asking ? 'Retrieving…' : 'Ask'}
+              {asking ? 'Retrieving…' : retrieveOnly ? 'Retrieve' : 'Ask'}
             </button>
           </div>
+          <label className="toggle">
+            <input type="checkbox" checked={retrieveOnly} onChange={(event) => setRetrieveOnly(event.target.checked)} />
+            Retrieval only, skip the answer model
+          </label>
           <div className="examples">
             {EXAMPLES.map((example) => (
               <button
@@ -222,6 +233,8 @@ export default function App() {
             <div className="head-meta">
               {statusPill}
               <span className="mono tiny">{result.answer_model || health?.answer_model}</span>
+              <span className="pill pill-muted mono" title="trace id, also written to the query log">trace {result.trace_id}</span>
+              <span className="pill pill-muted">{result.operation === 'retrieval_only' ? 'retrieval only' : 'answer generation'}</span>
             </div>
           </div>
           {result.status === 'answered' ? (
@@ -331,6 +344,24 @@ export default function App() {
 
       <section className="card">
         <div className="card-head">
+          <h2>Retrieval settings</h2>
+          <span className="tiny muted">read from the API, not hardcoded in this page</span>
+        </div>
+        {config ? (
+          <div className="config-grid">
+            <div><span className="cfg-label">Threshold</span><span className="cfg-value">{config.threshold.toFixed(2)}</span></div>
+            <div><span className="cfg-label">Top k</span><span className="cfg-value">{config.top_k}</span></div>
+            <div><span className="cfg-label">Embedding</span><span className="cfg-value tiny">{config.embedding.model}</span><span className="cfg-sub tiny">{config.embedding.dimensions}d · {config.embedding.version}</span></div>
+            <div><span className="cfg-label">Chunking</span><span className="cfg-value tiny">{config.chunking.strategy}</span><span className="cfg-sub tiny">target {config.chunking.target_chars}, max {config.chunking.max_chars}, overlap {config.chunking.overlap_chars}</span></div>
+            <div><span className="cfg-label">Answer model</span><span className="cfg-value tiny">{config.answer.model}</span><span className="cfg-sub tiny">{config.answer.enabled ? 'enabled' : 'no key configured'}</span></div>
+          </div>
+        ) : <p className="empty">Configuration is not available.</p>}
+      </section>
+
+      <CorpusPanel onChanged={() => { api.corpus().then(setCorpus).catch(() => {}); loadHealth() }} />
+
+      <section className="card">
+        <div className="card-head">
           <h2>Corpus</h2>
           <button type="button" className="btn" onClick={() => setShowCorpus(!showCorpus)}>
             {showCorpus ? 'Hide the document list' : 'Show the document list'}
@@ -357,6 +388,32 @@ export default function App() {
             </table>
           </div>
         ) : null}
+      </section>
+
+      <section className="card">
+        <div className="card-head">
+          <h2>Recent searches</h2>
+          <span className="tiny muted">every request is logged with its trace id, before any answer is generated</span>
+        </div>
+        {queries.length ? (
+          <div className="table-wrap">
+            <table className="rt">
+              <thead><tr><th>Trace</th><th>Question</th><th>Operation</th><th>Status</th><th>Top source</th><th>Score</th></tr></thead>
+              <tbody>
+                {queries.slice(0, 12).map((entry) => (
+                  <tr key={entry.trace_id}>
+                    <td className="rt-lead mono tiny">{entry.trace_id}</td>
+                    <td data-label="Question">{entry.question}</td>
+                    <td data-label="Operation" className="tiny">{entry.operation}</td>
+                    <td data-label="Status" className="tiny">{entry.status}</td>
+                    <td data-label="Top source" className="mono tiny">{entry.top_source || '—'}</td>
+                    <td data-label="Score" className="tiny">{entry.best_similarity != null ? entry.best_similarity.toFixed(3) : '—'}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ) : <p className="empty">No searches logged yet.</p>}
       </section>
 
       <section className="card limits">

@@ -16,3 +16,13 @@ TOP_K = int(os.getenv("TOP_K", "6"))
 THRESHOLD = float(os.getenv("RELEVANCE_THRESHOLD", "0.65"))
 CORPUS_NAME = os.getenv("CORPUS_NAME", "FastAPI documentation")
 CORPUS_LICENCE = os.getenv("CORPUS_LICENCE", "MIT")
+
+# Bumped when the embedding model or the chunker changes, so a mixed index is
+# detectable instead of silently half-stale.
+EMBED_VERSION = os.getenv("EMBED_VERSION", "bge-small-en-v1.5/onnx/1")
+CHUNK_TARGET = int(os.getenv("CHUNK_TARGET", "900"))
+CHUNK_MAX = int(os.getenv("CHUNK_MAX", "1400"))
+CHUNK_MIN = int(os.getenv("CHUNK_MIN", "160"))
+CHUNK_OVERLAP = int(os.getenv("CHUNK_OVERLAP", "120"))
+UPLOAD_MAX_CHARS = int(os.getenv("UPLOAD_MAX_CHARS", "400000"))
+DEFAULT_COLLECTION = os.getenv("DEFAULT_COLLECTION", "fastapi-docs")

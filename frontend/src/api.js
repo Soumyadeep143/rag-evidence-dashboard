@@ -34,7 +34,15 @@ async function request(path, { method = 'GET', body, timeout = 60000 } = {}) {
 export const api = {
   health: () => request('/health', { timeout: 45000 }),
   corpus: () => request('/corpus'),
-  ask: (question) => request('/ask', { method: 'POST', body: { question }, timeout: 90000 }),
+  config: () => request('/config'),
+  collections: () => request('/collections'),
+  documents: () => request('/documents'),
+  queries: () => request('/queries'),
+  consistency: () => request('/maintenance/consistency'),
+  upload: (payload) => request('/documents', { method: 'POST', body: payload, timeout: 120000 }),
+  removeDocument: (id) => request(`/documents/${id}`, { method: 'DELETE', timeout: 60000 }),
+  ask: (question, retrieveOnly = false) =>
+    request('/ask', { method: 'POST', body: { question, retrieve_only: retrieveOnly }, timeout: 90000 }),
   latestEval: () => request('/eval/latest'),
   runEval: () => request('/eval/run', { method: 'POST', body: {}, timeout: 180000 }),
 }
