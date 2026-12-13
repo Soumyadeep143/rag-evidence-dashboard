@@ -98,3 +98,30 @@ commit did not happen, so the live site still serves the previous bundle. See
 - The consistency check reports only what it looks for: missing chunks, count
   mismatches, stale embedding versions, failed documents and orphan chunks. It is
   not a general integrity proof.
+
+
+## Retrieval measurement, 2026-12-14
+
+| Run | Cases | Mode | Hit rate (k=6) | Answer correctness | Top-1 | MRR | Duration |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 4 | 10 | dense | 0.90 | 0.90 | not recorded | not recorded | ~80 s |
+| 5 | 10 | dense | 0.90 | 0.80 | not recorded | not recorded | ~80 s |
+| 6 | 10 | hybrid | 0.90 | 0.90 | not recorded | not recorded | ~80 s |
+| 7 | 50 | dense | 0.94 | 0.92 | 0.735 | 0.810 | 9 m 36 s |
+
+What this says, and what it does not:
+
+- The hit rate is measured at k=6: the expected source was somewhere in the top six.
+  At k=1 the same corpus scores 0.735, so the k matters and is stated everywhere the
+  number appears.
+- Ten cases cannot separate two retrievers: every run over the original ten reported
+  0.90 while the single miss moved between cases, and answer correctness swung from
+  0.4 to 0.9 on unchanged code. That is why the dataset was widened.
+- On fifty cases the hit rate barely moved (0.94) while top-1 came in at 0.735: the
+  right document is usually retrieved and ranks first three times in four. That is
+  the honest gap to work on, and it was invisible at ten cases.
+- Dense versus hybrid is still not decided: the one comparison at ten cases is
+  inside the noise of the instrument, so the default stays dense.
+- Fifty cases take 9 m 36 s on a free instance against about 80 s for ten, because
+  answer-model calls are serialised behind a lock and back off on rate limits. If the
+  eval gets slower than this it stops being run, which is a product problem.

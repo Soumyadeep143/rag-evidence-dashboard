@@ -65,8 +65,18 @@ reported as `insufficient` rather than answered.
 
 ## Eval panel
 
-`evals/cases.json` holds ten labelled questions: nine with an expected source file
-and required facts, plus one the corpus cannot answer. `evals/run_eval.py` runs
+The dataset lives in the database and currently holds 50 labelled cases in two
+suites: `seed` (the original ten: nine with an expected source file and required
+facts, plus one the corpus cannot answer) and `expanded` (forty written against
+documents the corpus holds, each naming its source and one identifier the answer
+should contain). `evals/cases.json` seeds the first ten; `evals/cases-expanded.json`
+holds the forty and `evals/import_cases.py` loads a case file through the API.
+
+A run reports each suite separately, because a hit rate over ten cases moves ten
+points on one case and cannot separate two retrievers. **The hit rate is measured at
+k=6**, the default `TOP_K`: it says the expected source appeared somewhere in the top
+six. `top-1` and `MRR` say how high it ranked, and those are the numbers to compare
+retrievers on. `evals/run_eval.py` runs
 each one through the same retrieval and answer path, measures whether the expected
 source was retrieved above the threshold and whether the answer contained the
 required facts, then stores the run in Postgres with a timestamp. The dashboard
