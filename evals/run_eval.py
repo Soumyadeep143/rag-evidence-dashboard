@@ -32,7 +32,9 @@ def run(top_k: int = TOP_K, threshold: float = THRESHOLD) -> dict:
     details = []
     hits = 0
     correct = 0
-    for case in cases:
+    for position, case in enumerate(cases):
+        if position:
+            time.sleep(1.0)
         question = case["question"]
         vector = embed_query(question)
         with db.connection() as conn:

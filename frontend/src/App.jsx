@@ -34,7 +34,7 @@ function CitedAnswer({ text, passages, onJump }) {
         if (!exists) return <span key={index} className="cite cite-missing">{part}</span>
         return (
           <button key={index} type="button" className="cite" onClick={() => onJump(number)} title={`Passage ${number}`}>
-            {number}
+            [{number}]
           </button>
         )
       })}

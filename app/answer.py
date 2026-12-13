@@ -63,12 +63,19 @@ def generate(question: str, passages: list[dict], timeout: float = 45.0) -> dict
         ],
     }
     started = time.perf_counter()
+    response = None
     with httpx.Client(timeout=timeout) as client:
-        response = client.post(
-            f"{GROQ_BASE}/chat/completions",
-            headers={"Authorization": f"Bearer {GROQ_API_KEY}"},
-            json=payload,
-        )
+        # The free tier rate-limits per minute; a 429 is not a model failure, so
+        # wait and try again rather than reporting a failed answer.
+        for attempt in range(4):
+            response = client.post(
+                f"{GROQ_BASE}/chat/completions",
+                headers={"Authorization": f"Bearer {GROQ_API_KEY}"},
+                json=payload,
+            )
+            if response.status_code not in (429, 500, 502, 503, 504):
+                break
+            time.sleep(1.5 * (attempt + 1))
     elapsed = int((time.perf_counter() - started) * 1000)
     if response.status_code != 200:
         return {
@@ -77,7 +84,11 @@ def generate(question: str, passages: list[dict], timeout: float = 45.0) -> dict
             "citations": [],
             "model": ANSWER_MODEL,
             "answer_ms": elapsed,
-            "note": f"The answer model returned HTTP {response.status_code}.",
+            "note": (
+                f"The answer model returned HTTP {response.status_code}"
+                + (" (rate limited even after retries)" if response.status_code == 429 else "")
+                + "."
+            ),
         }
     body = response.json()
     text = (body["choices"][0]["message"]["content"] or "").strip()
