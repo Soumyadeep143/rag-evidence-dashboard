@@ -76,6 +76,45 @@ def test_passages_above_threshold_are_returned_with_provenance(client, monkeypat
     assert len(body["below_threshold"]) == 1
 
 
+def test_answer_model_outage_keeps_the_evidence_and_hides_the_plumbing(client, monkeypatch):
+    monkeypatch.setattr(main_module.retrieve, "search", lambda conn, vec, k: [hit(0.8)])
+    monkeypatch.setattr(
+        main_module.answer_mod,
+        "generate",
+        lambda question, passages: {
+            "answer": None,
+            "status": "answer_unavailable",
+            "citations": [],
+            "model": "test-model",
+            "answer_ms": 12,
+            "provider_status": 429,
+            "retryable": True,
+            "note": "The answer model is busy or over its quota right now.",
+        },
+    )
+    body = client.post("/ask", json={"question": "how do I add a response header"}).json()
+    assert body["status"] == "answer_unavailable"
+    assert body["retryable"] is True
+    assert len(body["passages"]) == 1, "retrieval succeeded, so the evidence must still be shown"
+    assert "429" not in str(body), "the provider status must not reach the visitor"
+
+
+def test_repeated_question_is_served_from_cache(client, monkeypatch):
+    calls = {"n": 0}
+
+    def counted(question, passages):
+        calls["n"] += 1
+        return {"answer": "Use a model [1].", "status": "answered", "citations": [1],
+                "model": "m", "answer_ms": 3}
+
+    monkeypatch.setattr(main_module.retrieve, "search", lambda conn, vec, k: [hit(0.8)])
+    monkeypatch.setattr(main_module.answer_mod, "generate", counted)
+    first = client.post("/ask", json={"question": "cache me please"}).json()
+    second = client.post("/ask", json={"question": "cache me please"}).json()
+    assert calls["n"] == 1
+    assert second.get("cached") is True and first["answer"] == second["answer"]
+
+
 def test_embedding_failure_is_a_503(client, monkeypatch):
     def boom(text):
         raise RuntimeError("model not loaded")

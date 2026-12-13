@@ -1,6 +1,7 @@
 """HTTP API for the retrieval evidence dashboard."""
 from __future__ import annotations
 
+import threading
 import time
 from datetime import datetime, timezone
 
@@ -13,6 +14,33 @@ from .config import ANSWER_MODEL, CORPUS_LICENCE, CORPUS_NAME, EMBED_MODEL, THRE
 from .embed import embed_query
 
 app = FastAPI(title="Retrieval evidence dashboard", version="1.0.0")
+
+# A demo visitor refreshing a question should not spend quota twice. Only
+# successful answers are cached, so a failure is never replayed as an answer.
+_CACHE: dict[str, tuple[float, dict]] = {}
+_CACHE_LOCK = threading.Lock()
+CACHE_TTL_SECONDS = 120
+CACHE_MAX = 50
+
+
+def _cache_get(key: str) -> dict | None:
+    with _CACHE_LOCK:
+        hit = _CACHE.get(key)
+        if not hit:
+            return None
+        stamped, payload = hit
+        if time.time() - stamped > CACHE_TTL_SECONDS:
+            _CACHE.pop(key, None)
+            return None
+        return payload
+
+
+def _cache_put(key: str, payload: dict) -> None:
+    with _CACHE_LOCK:
+        if len(_CACHE) >= CACHE_MAX:
+            oldest = min(_CACHE, key=lambda item: _CACHE[item][0])
+            _CACHE.pop(oldest, None)
+        _CACHE[key] = (time.time(), payload)
 
 
 class AskRequest(BaseModel):
@@ -127,6 +155,13 @@ def ask(payload: AskRequest) -> dict:
         )
         return result
 
+    cache_key = question.lower()
+    cached = _cache_get(cache_key)
+    if cached is not None:
+        result.update({**cached, "cached": True})
+        result["timings"]["answer_ms"] = cached.get("answer_ms", 0)
+        return result
+
     generated = answer_mod.generate(question, passages)
     result["timings"]["answer_ms"] = generated.get("answer_ms", 0)
     result.update(
@@ -136,8 +171,22 @@ def ask(payload: AskRequest) -> dict:
             "citations": generated.get("citations", []),
             "answer_model": generated.get("model"),
             "note": generated.get("note"),
+            "retryable": generated.get("retryable", False),
         }
     )
+    if generated["status"] == "answered":
+        _cache_put(
+            cache_key,
+            {
+                "status": result["status"],
+                "answer": result["answer"],
+                "citations": result["citations"],
+                "answer_model": result.get("answer_model"),
+                "answer_ms": result["timings"]["answer_ms"],
+                "note": None,
+                "retryable": False,
+            },
+        )
     return result
 
 

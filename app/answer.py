@@ -6,7 +6,9 @@ with no valid citation is reported as unsupported rather than shown as fact.
 """
 from __future__ import annotations
 
+import random
 import re
+import threading
 import time
 
 import httpx
@@ -23,6 +25,10 @@ SYSTEM = (
     "If the passages do not answer the question, reply exactly: "
     "INSUFFICIENT_EVIDENCE and nothing else."
 )
+
+# One answer-model call at a time: the free tier counts tokens per minute, and
+# parallel calls from a refresh-happy visitor are what trip it.
+ANSWER_LOCK = threading.Lock()
 
 CITATION = re.compile(r"\[(\d{1,2}(?:\s*,\s*\d{1,2})*)\]")
 FULLWIDTH = re.compile(r"\u3010(\d{1,2}(?:\s*,\s*\d{1,2})*)\u3011")
@@ -75,30 +81,38 @@ def generate(question: str, passages: list[dict], timeout: float = 45.0) -> dict
     }
     started = time.perf_counter()
     response = None
-    with httpx.Client(timeout=timeout) as client:
-        # The free tier rate-limits per minute; a 429 is not a model failure, so
-        # wait and try again rather than reporting a failed answer.
-        for attempt in range(4):
-            response = client.post(
-                f"{GROQ_BASE}/chat/completions",
-                headers={"Authorization": f"Bearer {GROQ_API_KEY}"},
-                json=payload,
-            )
-            if response.status_code not in (429, 500, 502, 503, 504):
-                break
-            time.sleep(1.5 * (attempt + 1))
+    with ANSWER_LOCK:
+        with httpx.Client(timeout=timeout) as client:
+            for attempt in range(4):
+                response = client.post(
+                    f"{GROQ_BASE}/chat/completions",
+                    headers={"Authorization": f"Bearer {GROQ_API_KEY}"},
+                    json=payload,
+                )
+                if response.status_code not in (429, 500, 502, 503, 504):
+                    break
+                if attempt == 3:
+                    break
+                wait = float(response.headers.get("retry-after") or 0) or (
+                    0.8 * (2 ** attempt) + random.uniform(0, 0.4)
+                )
+                time.sleep(min(wait, 8.0))
     elapsed = int((time.perf_counter() - started) * 1000)
     if response.status_code != 200:
+        # The provider status stays in the server log. A visitor gets plain words.
+        print(f"answer model HTTP {response.status_code}: {response.text[:200]}", flush=True)
         return {
             "answer": None,
-            "status": "answer_failed",
+            "status": "answer_unavailable",
             "citations": [],
             "model": ANSWER_MODEL,
             "answer_ms": elapsed,
+            "provider_status": response.status_code,
+            "retryable": True,
             "note": (
-                f"The answer model returned HTTP {response.status_code}"
-                + (" (rate limited even after retries)" if response.status_code == 429 else "")
-                + "."
+                "The answer model is busy or over its quota right now, so no answer was "
+                "written. The passages below were still retrieved and are the evidence for "
+                "this question. Retry in a few seconds."
             ),
         }
     body = response.json()

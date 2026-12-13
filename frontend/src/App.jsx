@@ -149,6 +149,7 @@ export default function App() {
         insufficient: <Pill tone="warn">model found the passages insufficient</Pill>,
         uncited: <Pill tone="warn">answer without a citation</Pill>,
         no_answer_model: <Pill tone="warn">retrieval only, no answer model configured</Pill>,
+        answer_unavailable: <Pill tone="warn">answer model busy</Pill>,
         answer_failed: <Pill tone="bad">answer model failed</Pill>,
       }[result.status]
     : null
@@ -227,6 +228,11 @@ export default function App() {
             <CitedAnswer text={result.answer} passages={result.passages} onJump={jump} />
           ) : null}
           {result.note ? <p className="note">{result.note}</p> : null}
+          {result.retryable ? (
+            <button type="button" className="btn btn-primary retry" onClick={() => ask()} disabled={asking}>
+              {asking ? 'Retrying…' : 'Retry the answer'}
+            </button>
+          ) : null}
           <div className="run-meta">
             <span>best similarity <strong>{result.best_similarity.toFixed(3)}</strong></span>
             <span>threshold <strong>{result.threshold.toFixed(2)}</strong></span>
