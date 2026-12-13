@@ -231,3 +231,30 @@ def test_embedding_versions_and_stale_reindex(collection_name):
     assert outcome["failed"] == 0
     assert any(item["document_id"] == created["id"] and item["ok"] for item in outcome["results"])
     assert corpus.embedding_versions()["stale_documents"] == []
+
+
+def test_interrupted_ingestion_is_reported_then_closed_out(collection_name):
+    """A request that dies mid-ingest leaves a row in `processing`; it must be
+    visible to the consistency check and cleared at the next startup."""
+    created = corpus.upload_document({"title": "Interrupted probe", "text": DOC, "collection": collection_name})["document"]
+    with db.connection() as conn:
+        conn.execute(
+            "update rag_documents set status = 'processing', updated_at = now() - interval '45 minutes' where id = %s",
+            (created["id"],),
+        )
+        conn.commit()
+
+    report = corpus.consistency_check()
+    assert any(
+        issue["kind"] == "stuck_processing" and issue["document_id"] == created["id"] for issue in report["issues"]
+    )
+
+    closed = corpus.fail_stuck_processing(minutes=30)
+    assert closed >= 1
+    detail = corpus.get_document(created["id"])
+    assert detail["status"] == "failed"
+    assert "did not finish" in (detail["failure_reason"] or "")
+    assert not [
+        issue for issue in corpus.consistency_check()["issues"]
+        if issue["kind"] == "stuck_processing" and issue["document_id"] == created["id"]
+    ]

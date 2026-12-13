@@ -371,6 +371,12 @@ def consistency_check() -> dict:
         failed = conn.execute(
             "select id, title, failure_reason from rag_documents where status = 'failed'"
         ).fetchall()
+        # An ingestion whose request died mid-flight leaves the row in processing
+        # with no chunks. It is invisible to every other check, so it is its own.
+        stuck = conn.execute(
+            "select id, title, updated_at from rag_documents"
+            " where status = 'processing' and updated_at < now() - interval '10 minutes'"
+        ).fetchall()
         orphan_chunks = int(
             conn.execute(
                 "select count(*) from rag_chunks c left join rag_documents d on d.id = c.document_id where d.id is null"
@@ -391,6 +397,10 @@ def consistency_check() -> dict:
             for r in stale_embeddings
         ]
         + [{"kind": "failed_document", "document_id": int(r[0]), "title": r[1], "reason": r[2]} for r in failed]
+        + [
+            {"kind": "stuck_processing", "document_id": int(r[0]), "title": r[1], "since": r[2].isoformat()}
+            for r in stuck
+        ]
         + ([{"kind": "orphan_chunks", "count": orphan_chunks}] if orphan_chunks else [])
     )
     return {
@@ -833,3 +843,21 @@ def seed_eval_cases() -> int:
             inserted += int(result.rowcount or 0)
         conn.commit()
     return inserted
+
+
+def fail_stuck_processing(minutes: int = 30) -> int:
+    """Close out ingestions that were interrupted and would otherwise sit in
+    `processing` for ever. Called at startup, so a redeploy tidies up after a
+    request that died mid-ingest."""
+    with db.connection() as conn:
+        result = conn.execute(
+            "update rag_documents set status = 'failed', updated_at = now(), failure_reason = %s"
+            " where status = 'processing' and updated_at < now() - (%s || ' minutes')::interval",
+            (
+                "Ingestion did not finish: the request ended before the document was indexed."
+                " Re-index it or upload it again.",
+                str(int(minutes)),
+            ),
+        )
+        conn.commit()
+    return int(result.rowcount or 0)

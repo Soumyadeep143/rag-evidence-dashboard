@@ -41,6 +41,9 @@ async def lifespan(_: FastAPI):
         db.init_schema()
         corpus_mod.ensure_default_collection()
         corpus_mod.adopt_orphan_documents()
+        closed = corpus_mod.fail_stuck_processing()
+        if closed:
+            print(f"closed {closed} ingestion(s) left in processing by an interrupted request", flush=True)
         seeded = corpus_mod.seed_eval_cases()
         if seeded:
             print(f"eval dataset seeded with {seeded} cases", flush=True)
