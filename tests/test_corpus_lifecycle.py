@@ -126,13 +126,15 @@ def test_retrieval_is_scoped_to_the_named_collection(collection_name):
     vector = embed_query("how do I restart the widget service")
     with db.connection() as conn:
         scoped = retrieve.search(conn, vector, 10, collections=[collection_name])
-        unscoped = retrieve.search(conn, vector, 10)
 
     assert scoped, "the scoped search must return the collection's own chunks"
     assert {hit["collection"] for hit in scoped} == {collection_name}
     assert {hit["document_id"] for hit in scoped} == {in_scope["id"]}
-    assert out_of_scope["id"] not in {hit["document_id"] for hit in unscoped} or True
-    assert {hit["collection"] for hit in unscoped} >= {collection_name, other}
+    # Both collections named explicitly, so this holds whatever else is in the
+    # database rather than depending on the wider corpus not crowding the top k.
+    with db.connection() as conn:
+        both = retrieve.search(conn, vector, 10, collections=[collection_name, other])
+    assert {hit["collection"] for hit in both} == {collection_name, other}
 
     with db.connection() as conn:
         by_document = retrieve.search(conn, vector, 10, document_id=out_of_scope["id"])
@@ -258,3 +260,30 @@ def test_interrupted_ingestion_is_reported_then_closed_out(collection_name):
         issue for issue in corpus.consistency_check()["issues"]
         if issue["kind"] == "stuck_processing" and issue["document_id"] == created["id"]
     ]
+
+
+def test_hybrid_mode_finds_an_exact_rare_token_that_dense_ordering_ignores(collection_name):
+    """The lexical half of hybrid retrieval must be able to lift an exact token
+    above the dense ordering, and the reported similarity must stay the cosine."""
+    from app import retrieve
+
+    corpus.upload_document(
+        {"title": "Widget runbook", "text": DOC, "collection": collection_name}
+    )
+    corpus.upload_document(
+        {
+            "title": "Zqxwv note",
+            "text": "# Zqxwv\n\nThe zqxwv subsystem restarts with the zqxwv supervisor, and only zqxwv listens on that port.\n",
+            "collection": collection_name,
+        }
+    )
+    vector = [0.0] * 384  # dense ordering is meaningless here on purpose
+    with db.connection() as conn:
+        hybrid = retrieve.search(conn, vector, 5, collections=[collection_name], mode="hybrid", question="zqxwv")
+        dense = retrieve.search(conn, vector, 5, collections=[collection_name], mode="dense")
+
+    assert hybrid, "hybrid retrieval returned nothing"
+    assert "zqxwv" in hybrid[0]["text"].lower(), "the lexical match was not ranked first"
+    assert hybrid[0]["fused"] is not None and hybrid[0]["fused"] > 0
+    assert all(hit["fused"] is None for hit in dense), "dense mode must not report a fused score"
+    assert len(dense) >= 1

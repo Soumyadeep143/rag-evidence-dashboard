@@ -92,6 +92,7 @@ export default function App() {
   const [collectionList, setCollectionList] = useState([])
   const [scope, setScope] = useState([])
   const [heading, setHeading] = useState('')
+  const [mode, setMode] = useState('')
   const answerRef = useRef(null)
 
   const loadHealth = useCallback(async () => {
@@ -137,7 +138,7 @@ export default function App() {
     setAsking(true)
     setAskError(null)
     try {
-      const payload = await api.ask(text, { retrieveOnly, collections: scope, heading })
+      const payload = await api.ask(text, { retrieveOnly, collections: scope, heading, mode })
       setResult(payload)
       api.queries().then((data) => setQueries(data.queries || [])).catch(() => {})
       requestAnimationFrame(() => answerRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }))
@@ -253,6 +254,12 @@ export default function App() {
             Retrieval only, skip the answer model
           </label>
           <div className="scope">
+            <label className="scope-label tiny muted" htmlFor="mode">Retrieval</label>
+            <select id="mode" className="scope-input" value={mode} onChange={(event) => setMode(event.target.value)}>
+              <option value="">default ({config?.retrieval?.mode || 'dense'})</option>
+              <option value="dense">dense only</option>
+              <option value="hybrid">hybrid (dense + lexical)</option>
+            </select>
             <label className="scope-label tiny muted" htmlFor="heading">Heading contains</label>
             <input
               id="heading"
@@ -315,6 +322,7 @@ export default function App() {
                 {result.filters?.collections?.length ? `scoped to ${result.filters.collections.join(', ')}` : 'every collection'}
               </span>
               {result.filters?.heading ? <span className="pill pill-muted">heading contains “{result.filters.heading}”</span> : null}
+              <span className="pill pill-muted">{result.mode === 'hybrid' ? 'hybrid retrieval' : 'dense retrieval'}</span>
             </div>
           </div>
           {result.status === 'answered' ? (
@@ -368,7 +376,7 @@ export default function App() {
         </section>
       ) : null}
 
-      <ComparePanel question={question} collections={scope} />
+      <ComparePanel question={question} collections={scope} mode={mode} />
 
       <section className="card">
         <div className="card-head">

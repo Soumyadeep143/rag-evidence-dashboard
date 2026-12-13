@@ -29,3 +29,6 @@ UPLOAD_MAX_BYTES = int(os.getenv("UPLOAD_MAX_BYTES", "1500000"))
 # Mutating requests allowed per client per minute; 0 disables the limiter.
 WRITE_RATE_LIMIT = int(os.getenv("WRITE_RATE_LIMIT", "30"))
 DEFAULT_COLLECTION = os.getenv("DEFAULT_COLLECTION", "fastapi-docs")
+# "dense" (cosine only) or "hybrid" (cosine fused with lexical ranks). Default is
+# dense until a measured eval run says hybrid is better on this corpus.
+RETRIEVAL_MODE = os.getenv("RETRIEVAL_MODE", "dense").strip().lower() or "dense"

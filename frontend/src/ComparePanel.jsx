@@ -11,7 +11,7 @@ function Sim({ value }) {
   )
 }
 
-export default function ComparePanel({ question, collections }) {
+export default function ComparePanel({ question, collections, mode }) {
   const [result, setResult] = useState(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState(null)
@@ -20,7 +20,7 @@ export default function ComparePanel({ question, collections }) {
     setBusy(true)
     setError(null)
     try {
-      setResult(await api.compare(question, collections))
+      setResult(await api.compare(question, collections, mode))
     } catch (err) {
       setError(err.message)
       setResult(null)

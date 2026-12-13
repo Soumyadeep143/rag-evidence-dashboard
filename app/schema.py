@@ -72,6 +72,13 @@ create table if not exists rag_chunks (
 create index if not exists rag_chunks_embedding_idx
   on rag_chunks using hnsw (embedding vector_cosine_ops);
 
+-- Lexical half of hybrid retrieval. Generated from the chunk text, so an existing
+-- corpus gains it without re-embedding anything.
+alter table rag_chunks add column if not exists tsv tsvector
+  generated always as (to_tsvector('english', text)) stored;
+
+create index if not exists rag_chunks_tsv_idx on rag_chunks using gin (tsv);
+
 create table if not exists rag_query_log (
   id bigserial primary key,
   trace_id text unique not null,
@@ -133,4 +140,6 @@ create table if not exists rag_eval_runs (
   embed_model text not null,
   detail jsonb not null
 );
+
+alter table rag_eval_runs add column if not exists retrieval_mode text not null default 'dense';
 """

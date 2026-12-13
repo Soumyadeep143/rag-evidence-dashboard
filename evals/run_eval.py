@@ -16,7 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from app import answer as answer_mod  # noqa: E402
 from app import corpus as corpus_mod  # noqa: E402
 from app import db, retrieve  # noqa: E402
-from app.config import ANSWER_MODEL, EMBED_MODEL, THRESHOLD, TOP_K  # noqa: E402
+from app.config import ANSWER_MODEL, EMBED_MODEL, RETRIEVAL_MODE, THRESHOLD, TOP_K  # noqa: E402
 from app.embed import embed_query  # noqa: E402
 
 CASES = Path(__file__).with_name("cases.json")
@@ -52,7 +52,8 @@ def _load_cases() -> list[dict]:
     return json.loads(CASES.read_text())
 
 
-def run(top_k: int = TOP_K, threshold: float = THRESHOLD) -> dict:
+def run(top_k: int = TOP_K, threshold: float = THRESHOLD, mode: str | None = None) -> dict:
+    effective_mode = (mode or RETRIEVAL_MODE).lower()
     cases = _load_cases()
     if not cases:
         raise RuntimeError("The evaluation dataset is empty: add at least one case before running it.")
@@ -66,7 +67,7 @@ def run(top_k: int = TOP_K, threshold: float = THRESHOLD) -> dict:
         question = case["question"]
         vector = embed_query(question)
         with db.connection() as conn:
-            found = retrieve.search(conn, vector, top_k)
+            found = retrieve.search(conn, vector, top_k, mode=effective_mode, question=question)
         above = [hit for hit in found if hit["similarity"] >= threshold]
         sources = [hit["source_path"] for hit in above]
         best = found[0]["similarity"] if found else 0.0
@@ -121,15 +122,17 @@ def run(top_k: int = TOP_K, threshold: float = THRESHOLD) -> dict:
         "threshold": threshold,
         "answer_model": ANSWER_MODEL if answer_mod.GROQ_API_KEY else "none (retrieval only)",
         "embed_model": EMBED_MODEL,
-        "detail": {"cases": details},
+        "retrieval_mode": effective_mode,
+        "detail": {"mode": effective_mode, "cases": details},
     }
     with db.connection() as conn:
         row = conn.execute(
             "insert into rag_eval_runs (started_at, finished_at, retrieval_hit_rate,"
-            " answer_correctness, cases_total, top_k, threshold, answer_model, embed_model, detail)"
+            " answer_correctness, cases_total, top_k, threshold, answer_model, embed_model,"
+            " retrieval_mode, detail)"
             " values (%(started_at)s, %(finished_at)s, %(retrieval_hit_rate)s,"
             " %(answer_correctness)s, %(cases_total)s, %(top_k)s, %(threshold)s,"
-            " %(answer_model)s, %(embed_model)s, %(detail)s) returning id",
+            " %(answer_model)s, %(embed_model)s, %(retrieval_mode)s, %(detail)s) returning id",
             {**run_row, "detail": json.dumps(run_row["detail"])},
         ).fetchone()
         conn.commit()

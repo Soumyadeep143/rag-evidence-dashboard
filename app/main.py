@@ -27,6 +27,7 @@ from .config import (
     CORPUS_NAME,
     EMBED_MODEL,
     EMBED_VERSION,
+    RETRIEVAL_MODE,
     THRESHOLD,
     TOP_K,
     UPLOAD_MAX_BYTES,
@@ -183,6 +184,7 @@ class AskRequest(BaseModel):
     document_id: int | None = Field(default=None, ge=1, description="Scope retrieval to one document.")
     heading: str | None = Field(default=None, max_length=200, description="Only chunks whose heading path contains this.")
     source_path: str | None = Field(default=None, max_length=300, description="Only documents whose source path contains this.")
+    mode: str | None = Field(default=None, pattern="^(dense|hybrid)$", description="Retrieval mode for this request.")
     retrieve_only: bool = Field(
         default=False, description="Return the retrieved passages and skip answer generation."
     )
@@ -227,6 +229,7 @@ class CompareConfig(BaseModel):
 
 class CompareRequest(BaseModel):
     question: str = Field(min_length=3, max_length=500)
+    mode: str | None = Field(default=None, pattern="^(dense|hybrid)$")
     configs: list[CompareConfig] | None = Field(default=None, max_length=5)
     collections: list[str] | None = Field(default=None, max_length=10)
     document_id: int | None = Field(default=None, ge=1)
@@ -271,15 +274,21 @@ def _filters(payload) -> dict:
     }
 
 
-def _search(question: str, top_k: int, filters: dict) -> dict:
+def _search(question: str, top_k: int, filters: dict, mode: str | None = None) -> dict:
     """Embed once, search once. Raises on an embedding or database failure."""
+    effective = (mode or RETRIEVAL_MODE).lower()
     embed_started = time.perf_counter()
     vector = embed_query(question)
     embed_ms = int((time.perf_counter() - embed_started) * 1000)
     search_started = time.perf_counter()
     with db.connection() as conn:
-        hits = retrieve.search(conn, vector, top_k, **filters)
-    return {"hits": hits, "embed_ms": embed_ms, "search_ms": int((time.perf_counter() - search_started) * 1000)}
+        hits = retrieve.search(conn, vector, top_k, mode=effective, question=question, **filters)
+    return {
+        "hits": hits,
+        "mode": effective,
+        "embed_ms": embed_ms,
+        "search_ms": int((time.perf_counter() - search_started) * 1000),
+    }
 
 
 def _passages(hits: list[dict]) -> list[dict]:
@@ -333,10 +342,11 @@ def ask(payload: AskRequest, request: Request) -> dict:
             status_code=503, detail={"error": "embedding_unavailable", "message": f"Embedding failed: {exc}"}
         ) from exc
 
+    mode = (payload.mode or RETRIEVAL_MODE).lower()
     search_started = time.perf_counter()
     try:
         with db.connection() as conn:
-            hits = retrieve.search(conn, vector, top_k, **filters)
+            hits = retrieve.search(conn, vector, top_k, mode=mode, question=question, **filters)
     except Exception as exc:
         raise _database_error(exc) from exc
     search_ms = int((time.perf_counter() - search_started) * 1000)
@@ -352,6 +362,7 @@ def ask(payload: AskRequest, request: Request) -> dict:
         "question": question,
         "threshold": threshold,
         "top_k": top_k,
+        "mode": mode,
         "filters": filters,
         "best_similarity": round(best, 4),
         "timings": {"embed_ms": embed_ms, "search_ms": search_ms, "answer_ms": 0},
@@ -467,7 +478,7 @@ def compare(payload: CompareRequest, request: Request) -> dict:
     trace_id = uuid.uuid4().hex[:12]
     question = payload.question.strip()
     try:
-        found = _search(question, max(config.top_k for config in configs), filters)
+        found = _search(question, max(config.top_k for config in configs), filters, payload.mode)
     except Exception as exc:
         raise _database_error(exc) from exc
 
@@ -513,6 +524,7 @@ def compare(payload: CompareRequest, request: Request) -> dict:
         "request_id": getattr(request.state, "request_id", None),
         "operation": "retrieval_comparison",
         "question": question,
+        "mode": found["mode"],
         "filters": filters,
         "best_similarity": round(hits[0]["similarity"], 4) if hits else 0.0,
         "ranked_pool": len(hits),
@@ -594,7 +606,13 @@ def retrieval_config() -> dict:
         },
         "corpus": {"documents": stats.get("documents"), "chunks": stats.get("chunks")},
         "retrieval": {
-            "mode": "dense cosine over pgvector; scope filters are applied to the ranked list",
+            "mode": RETRIEVAL_MODE,
+            "modes_available": ["dense", "hybrid"],
+            "mode_note": (
+                "dense: cosine over pgvector. hybrid: the same dense ranking fused with a"
+                " lexical ranking by reciprocal rank fusion; the reported similarity stays the"
+                " cosine value, the fused score is the ordering."
+            ),
             "default_threshold": THRESHOLD,
             "default_top_k": TOP_K,
             "per_request_overrides": ["top_k", "threshold", "collections", "document_id", "heading", "source_path"],
@@ -720,11 +738,11 @@ _EVAL_STATE = {"running": False, "started_at": None, "error": None}
 _EVAL_LOCK = threading.Lock()
 
 
-def _run_eval_in_background() -> None:
+def _run_eval_in_background(mode: str | None = None) -> None:
     from evals.run_eval import run as run_eval
 
     try:
-        result = run_eval()
+        result = run_eval(mode=mode)
         print(f"eval run {result.get('id')} finished: hit {result['retrieval_hit_rate']:.2f}", flush=True)
     except Exception as exc:
         with _EVAL_LOCK:
@@ -736,7 +754,7 @@ def _run_eval_in_background() -> None:
 
 
 @app.post("/eval/run")
-def eval_run() -> dict:
+def eval_run(mode: str | None = None) -> dict:
     """Start an eval run and return at once; the proxy in front of this service
     times out long before ten model calls finish, so the work happens in a thread
     and the dashboard polls /eval/latest for the result."""
@@ -747,7 +765,7 @@ def eval_run() -> dict:
                 detail={"error": "eval_already_running", "message": "An eval run is already in progress."},
             )
         _EVAL_STATE.update({"running": True, "started_at": datetime.now(timezone.utc).isoformat(), "error": None})
-    threading.Thread(target=_run_eval_in_background, daemon=True).start()
+    threading.Thread(target=_run_eval_in_background, kwargs={"mode": mode}, daemon=True).start()
     return {"started": True, "started_at": _EVAL_STATE["started_at"]}
 
 
@@ -757,7 +775,7 @@ def eval_latest() -> dict:
     with db.connection() as conn:
         row = conn.execute(
             "select id, started_at, finished_at, retrieval_hit_rate, answer_correctness,"
-            " cases_total, top_k, threshold, answer_model, embed_model, detail"
+            " cases_total, top_k, threshold, answer_model, embed_model, detail, retrieval_mode"
             " from rag_eval_runs order by id desc limit 1"
         ).fetchone()
     if not row:
@@ -776,6 +794,7 @@ def eval_latest() -> dict:
             "answer_model": row[8],
             "embed_model": row[9],
             "detail": row[10],
+            "retrieval_mode": row[11],
         }
     }
 
@@ -907,7 +926,7 @@ def eval_runs(limit: int = 10) -> dict:
         with db.connection() as conn:
             rows = conn.execute(
                 "select id, started_at, finished_at, retrieval_hit_rate, answer_correctness, cases_total,"
-                " top_k, threshold, answer_model from rag_eval_runs order by id desc limit %s",
+                " top_k, threshold, answer_model, retrieval_mode from rag_eval_runs order by id desc limit %s",
                 (max(1, min(limit, 50)),),
             ).fetchall()
     except Exception as exc:
@@ -924,6 +943,7 @@ def eval_runs(limit: int = 10) -> dict:
                 "top_k": int(row[6]),
                 "threshold": float(row[7]),
                 "answer_model": row[8],
+                "retrieval_mode": row[9],
             }
             for row in rows
         ]
@@ -937,7 +957,8 @@ def export_eval_run(run_id: int, format: str = "json"):
         with db.connection() as conn:
             row = conn.execute(
                 "select id, started_at, finished_at, retrieval_hit_rate, answer_correctness, cases_total,"
-                " top_k, threshold, answer_model, embed_model, detail from rag_eval_runs where id = %s",
+                " top_k, threshold, answer_model, embed_model, detail, retrieval_mode"
+                " from rag_eval_runs where id = %s",
                 (run_id,),
             ).fetchone()
     except Exception as exc:
@@ -958,6 +979,7 @@ def export_eval_run(run_id: int, format: str = "json"):
         "answer_model": row[8],
         "embed_model": row[9],
         "detail": row[10],
+        "retrieval_mode": row[11],
     }
     if format == "csv":
         import csv

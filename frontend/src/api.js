@@ -58,13 +58,18 @@ export const api = {
   document: (id) => request(`/documents/${id}`),
   removeDocument: (id) => request(`/documents/${id}`, { method: 'DELETE', timeout: 60000 }),
   reindex: (id) => request(`/documents/${id}/reindex`, { method: 'POST', body: {}, timeout: 120000 }),
-  ask: (question, { retrieveOnly = false, collections = [], heading = '' } = {}) => {
+  ask: (question, { retrieveOnly = false, collections = [], heading = '', mode = '' } = {}) => {
     const body = { ...scopeBody(question, collections), retrieve_only: retrieveOnly }
     if (heading.trim()) body.heading = heading.trim()
+    if (mode) body.mode = mode
     return request('/ask', { method: 'POST', body, timeout: 90000 })
   },
-  compare: (question, collections = []) =>
-    request('/compare', { method: 'POST', body: scopeBody(question, collections), timeout: 90000 }),
+  compare: (question, collections = [], mode = '') =>
+    request('/compare', {
+      method: 'POST',
+      body: { ...scopeBody(question, collections), ...(mode ? { mode } : {}) },
+      timeout: 90000,
+    }),
   savedQueries: () => request('/saved-queries'),
   saveQuery: (payload) => request('/saved-queries', { method: 'POST', body: payload, timeout: 60000 }),
   deleteSavedQuery: (id) => request(`/saved-queries/${id}`, { method: 'DELETE', timeout: 60000 }),
