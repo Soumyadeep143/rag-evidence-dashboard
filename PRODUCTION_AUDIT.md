@@ -22,7 +22,7 @@ decision), NOT APPLICABLE.
 | Deploy - API | Render `rag-evidence-api`, python env, `PYTHON_VERSION=3.11.9`, health check `/health` | PASS |
 | Auth | None, and none needed: public read-only demo, no user data, no writes beyond an eval run | NOT APPLICABLE |
 | Background jobs | None. Ingestion is an explicit script, the eval runs on request | NOT APPLICABLE |
-| Migrations | No migration tool. Schema is created idempotently at startup; the corpus is replaced by `ingest/ingest.py --reset` | FAIL (acceptable for one corpus, not for evolving schema) |
+| Migrations | No migration tool. The schema is applied idempotently at startup, including `alter table ... add column if not exists` for every column added since the first deploy, so an existing database gains new columns without a manual step | PASS (additive only; a destructive change would still need a real migration) |
 
 ## 2. Features traced UI -> backend -> provider
 
@@ -56,7 +56,8 @@ decision), NOT APPLICABLE.
 | Database error | `/health` returns `status: degraded` with the error string, UI shows a red banner | PASS (code path; not yet forced in a test) |
 | Empty retrieval | `no_evidence` state with the best score shown | PASS |
 | Irrelevant but above-threshold retrieval | model refusal state `insufficient` | PASS |
-| Failed ingestion | No UI state: ingestion is a CLI script, its failure surfaces in the build/ingest logs | MISSING (needs a corpus health indicator, e.g. chunk count 0 banner) |
+| Failed ingestion | A failed upload is a `failed` document row with `failure_reason`, shown with a red status badge in the ingestion card; chunks are rolled back so a failed document leaves nothing searchable | PASS |
+| Database unavailable | 503 `database_unavailable` with plain wording; a query defect is 500 `corpus_query_failed` so an outage is never blamed for our bug | PASS |
 | Eval never run | "No eval run is stored yet" empty state | PASS |
 | Eval run failure | banner with the API's error message | PASS (code path; not forced in a test) |
 
@@ -66,14 +67,14 @@ Measured faults found by reading the stylesheet, before viewport testing:
 
 | Finding | Status |
 | --- | --- |
-| Only one breakpoint (720px). Below it the ask row stacks, but the stat strips, eval table and passage heads rely on wrapping | FAIL |
-| Passage header keeps a fixed 22px badge and a 54px similarity meter beside long heading paths; at 320px the heading column is squeezed to a few characters per line | FAIL |
-| Eval and corpus tables use horizontal scroll only; at 320px the question column is unreadable without scrolling | FAIL |
-| Long unbroken tokens (source paths, char ranges) can exceed the container; only `.passage-loc` has `overflow-wrap` | FAIL |
-| No 320x568-specific treatment | MISSING |
+| Only one breakpoint at 720px, so narrow layouts relied on wrapping | FIXED: a 600px breakpoint now restructures the tables and the passage head |
+| Passage header squeezed the heading path beside a fixed meter at 320px | FIXED: the head wraps and the meter drops below the title |
+| Eval and corpus tables scrolled horizontally inside a container (670px at a 390px viewport) | FIXED: rows become labelled cards below 600px |
+| Unbroken tokens (source paths, char ranges) could exceed their cell | FIXED: `overflow-wrap: anywhere` on card cells and passage locators |
 
-Viewport-by-viewport evidence belongs in RESPONSIVE_TEST_REPORT.md, which is not
-written yet. Nothing in this section is claimed as fixed.
+Measured at twelve viewports from 320x568 to 1920x1080 with zero elements past the
+viewport edge and zero console errors; the table of measurements is in
+RESPONSIVE_TEST_REPORT.md.
 
 ## 6. Tests
 

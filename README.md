@@ -8,6 +8,20 @@ heading, character range in that document and cosine similarity.
 - Frontend: <https://rag-evidence.vercel.app>
 - API: <https://rag-evidence-api.onrender.com/docs>
 
+## Bring your own documentation
+
+Uploading authorised documentation is the point of the product, not an extra:
+
+```bash
+curl -s -X POST localhost:8000/documents -H 'content-type: application/json' \
+  -d '{"title":"Widget runbook","collection":"fastapi-docs","text":"# Widget\n\n..."}'
+```
+
+A document moves `processing` -> `indexed`, or to `failed` with the reason kept on
+the row and no chunks left behind. Identical text is refused with 409 rather than
+indexed twice. A delete removes the chunk rows in the same transaction and reports
+how many actually went, so "deleted" is measured rather than assumed.
+
 ## The corpus
 
 The FastAPI documentation source, read from
@@ -73,6 +87,19 @@ python evals/run_eval.py
 | POST | `/ask` | `{question}` -> answer, citations, passages with scores and provenance |
 | POST | `/eval/run` | execute the labelled eval now and store the result |
 | GET | `/eval/latest` | the most recent stored eval run |
+| GET | `/config` | threshold, top k, embedding model and version, chunking, answer model |
+| GET | `/collections` | collections with document, indexed and chunk counts |
+| POST | `/collections` | create a collection |
+| GET | `/documents` | documents with status, chunk count, content hash |
+| POST | `/documents` | upload markdown or text; chunks, embeds and indexes it |
+| DELETE | `/documents/{id}` | delete a document and report the chunk rows removed |
+| GET | `/maintenance/consistency` | missing chunks, count mismatches, stale embedding versions, failed documents, orphan chunks |
+| GET | `/queries` | the query log: trace id, question, operation, status, score |
+
+`POST /ask` also takes `retrieve_only: true`, which returns the retrieved passages
+and skips the answer model entirely, and every response carries a `trace_id` and an
+`operation` field (`retrieval_only` or `answer_generation`) so a search can be
+followed in the log.
 
 ## Frontend
 

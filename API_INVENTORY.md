@@ -17,3 +17,16 @@ answers it; "Verified" is what the deployed service actually returned.
 | Embeddings | in-process model, no HTTP | `app/embed.py` (fastembed ONNX) | n/a | n/a | 503 with the exception text if the model cannot load | n/a | 248 ms for a query on the free instance |
 | Answer generation | Groq `POST /openai/v1/chat/completions` | `app/answer.py:generate` | n/a | temperature 0, 700 max tokens, citations required by prompt | `no_answer_model` when no key, `answer_failed` with the HTTP status | 45 s timeout, up to 4 attempts on 429/500/502/503/504 | HTTP 200, answer with citations |
 | Ingestion | CLI `ingest/ingest.py` | chunk -> embed -> insert into `rag_chunks` | none (not exposed over HTTP) | `--sha` required, `--reset`, `--shard/--shards` | progress per document; a failure aborts that document and leaves earlier ones committed | n/a | 145 documents, 1192 chunks ingested |
+
+## Corpus lifecycle (added for P0)
+
+| Feature | Endpoint | Backend implementation | Frontend integration | Validation | States | Verified |
+| --- | --- | --- | --- | --- | --- | --- |
+| Retrieval configuration | `GET /config` | `main.py:retrieval_config` reads the same constants the retrieval path uses | "Retrieval settings" card | none | falls back to "Configuration is not available" | threshold 0.65, top_k 6, `bge-small-en-v1.5`, version `bge-small-en-v1.5/onnx/1`, chunking 900/1400/160/120 |
+| Collections | `GET /collections`, `POST /collections` | `app/corpus.py:list_collections`, `ensure_default_collection` | collection chips in the ingestion card | name 2-80 chars | empty list renders nothing | `fastapi-docs`: 145/145 indexed, 1192 chunks |
+| Upload a document | `POST /documents` | `app/corpus.py:upload_document` (chunk, embed, insert, status transitions) | ingestion form | title >= 2 chars, text >= 40 chars and <= `UPLOAD_MAX_CHARS`, duplicate content hash -> 409, duplicate source path -> 409 | `processing` -> `indexed`, or `failed` with `failure_reason` | document 157 indexed with 3 chunks; identical text -> 409 `duplicate_document` |
+| Delete a document | `DELETE /documents/{id}` | `app/corpus.py:delete_document` | Delete button with a confirm | id must exist, else 404 | reports `chunks_removed`, `chunks_remaining`, `document_rows_remaining` | `chunks_removed: 3`, `chunks_remaining: 0` |
+| Index consistency | `GET /maintenance/consistency` | `app/corpus.py:consistency_check` | "Run consistency check" button | none | `ok: true/false` with an issue list | `ok: true`, 0 issues over 145 documents and 1192 chunks |
+| Query traceability | `POST /ask`, `GET /queries` | `app/corpus.py:record_query`, `recent_queries` | trace pill on the answer card, "Recent searches" table | question 3-500 chars | `retrieval_only` vs `answer_generation` recorded per row | trace `3e9e44ce2319` logged with top source `upload/eeb294538bb8.md`, score 0.9025 |
+| Retrieval-only mode | `POST /ask` with `retrieve_only: true` | `main.py` returns before answer generation | "Retrieval only, skip the answer model" checkbox | none | `status: retrieved`, `answer: null` | 200 `retrieved`, 3 passages, no model call |
+| Database outage | any endpoint | `main.py:_database_error` | red banner | n/a | 503 `database_unavailable` for connectivity, 500 `corpus_query_failed` for a query defect | both paths exercised during the untyped-NULL defect in 4572517 |
