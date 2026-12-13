@@ -91,6 +91,7 @@ export default function App() {
   const [retrieveOnly, setRetrieveOnly] = useState(false)
   const [collectionList, setCollectionList] = useState([])
   const [scope, setScope] = useState([])
+  const [heading, setHeading] = useState('')
   const answerRef = useRef(null)
 
   const loadHealth = useCallback(async () => {
@@ -136,7 +137,7 @@ export default function App() {
     setAsking(true)
     setAskError(null)
     try {
-      const payload = await api.ask(text, { retrieveOnly, collections: scope })
+      const payload = await api.ask(text, { retrieveOnly, collections: scope, heading })
       setResult(payload)
       api.queries().then((data) => setQueries(data.queries || [])).catch(() => {})
       requestAnimationFrame(() => answerRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }))
@@ -251,6 +252,16 @@ export default function App() {
             <input type="checkbox" checked={retrieveOnly} onChange={(event) => setRetrieveOnly(event.target.checked)} />
             Retrieval only, skip the answer model
           </label>
+          <div className="scope">
+            <label className="scope-label tiny muted" htmlFor="heading">Heading contains</label>
+            <input
+              id="heading"
+              className="scope-input"
+              value={heading}
+              onChange={(event) => setHeading(event.target.value)}
+              placeholder="e.g. Rotating the secret (optional)"
+            />
+          </div>
           {collectionList.length > 1 ? (
             <div className="scope">
               <span className="scope-label tiny muted">Scope</span>
@@ -303,6 +314,7 @@ export default function App() {
               <span className="pill pill-muted">
                 {result.filters?.collections?.length ? `scoped to ${result.filters.collections.join(', ')}` : 'every collection'}
               </span>
+              {result.filters?.heading ? <span className="pill pill-muted">heading contains “{result.filters.heading}”</span> : null}
             </div>
           </div>
           {result.status === 'answered' ? (

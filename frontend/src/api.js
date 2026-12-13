@@ -58,12 +58,11 @@ export const api = {
   document: (id) => request(`/documents/${id}`),
   removeDocument: (id) => request(`/documents/${id}`, { method: 'DELETE', timeout: 60000 }),
   reindex: (id) => request(`/documents/${id}/reindex`, { method: 'POST', body: {}, timeout: 120000 }),
-  ask: (question, { retrieveOnly = false, collections = [] } = {}) =>
-    request('/ask', {
-      method: 'POST',
-      body: { ...scopeBody(question, collections), retrieve_only: retrieveOnly },
-      timeout: 90000,
-    }),
+  ask: (question, { retrieveOnly = false, collections = [], heading = '' } = {}) => {
+    const body = { ...scopeBody(question, collections), retrieve_only: retrieveOnly }
+    if (heading.trim()) body.heading = heading.trim()
+    return request('/ask', { method: 'POST', body, timeout: 90000 })
+  },
   compare: (question, collections = []) =>
     request('/compare', { method: 'POST', body: scopeBody(question, collections), timeout: 90000 }),
   savedQueries: () => request('/saved-queries'),

@@ -201,6 +201,17 @@ a { color: var(--accent); }
   margin-top: 0.5rem;
 }
 .scope-label { text-transform: uppercase; letter-spacing: 0.08em; font-size: 0.68rem; }
+.scope-input {
+  flex: 1 1 240px;
+  min-width: 0;
+  background: var(--panel-2);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+  padding: 6px 10px;
+}
 .chip-on {
   border-style: solid;
   border-color: rgba(94, 234, 212, 0.55);
