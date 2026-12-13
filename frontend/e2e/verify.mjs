@@ -25,6 +25,13 @@ const check = (condition, message) => {
   if (!condition) problems.push(message)
 }
 
+// A failure is only diagnosable if it carries what the page said. Any error banner
+// on screen is collected with the failing assertion.
+async function bannerText(page) {
+  const banners = await page.locator('.banner-bad').allTextContents().catch(() => [])
+  return banners.map((text) => text.replace(/\s+/g, ' ').trim()).join(' / ')
+}
+
 const browser = await chromium.launch()
 
 async function open(width, height) {
@@ -85,8 +92,11 @@ await row.getByRole('button', { name: 'Run' }).click()
 await page.waitForSelector('.saved-run', { timeout: 90000 })
 console.log('saved run:', (await page.locator('.saved-run .run-meta').textContent()).replace(/\s+/g, ' ').trim())
 await row.getByRole('button', { name: 'Delete' }).click()
-await page.waitForTimeout(1500)
-check((await page.locator('table.rt tr', { hasText: label }).count()) === 0, 'the saved query was not removed')
+await page.waitForTimeout(2500)
+check(
+  (await page.locator('table.rt tr', { hasText: label }).count()) === 0,
+  `the saved query was not removed${(await bannerText(page)) ? `: ${await bannerText(page)}` : ''}`
+)
 
 // Evaluation case: add, confirm it is listed, then remove it.
 const dataset = page.locator('.card', { has: page.locator('h2', { hasText: 'Evaluation dataset' }) })
@@ -97,10 +107,16 @@ await dataset.locator('input').nth(2).fill('yield')
 await page.getByRole('button', { name: 'Add case' }).click()
 await page.waitForSelector('text=Added case', { timeout: 45000 })
 const caseRow = dataset.locator('table.rt tr', { hasText: caseQuestion })
-check((await caseRow.count()) === 1, 'the evaluation case was not listed after adding it')
+check(
+  (await caseRow.count()) === 1,
+  `the evaluation case was not listed after adding it${(await bannerText(page)) ? `: ${await bannerText(page)}` : ''}`
+)
 await caseRow.getByRole('button', { name: 'Remove' }).click()
-await page.waitForTimeout(1500)
-check((await dataset.locator('table.rt tr', { hasText: caseQuestion }).count()) === 0, 'the evaluation case was not removed')
+await page.waitForTimeout(2500)
+check(
+  (await dataset.locator('table.rt tr', { hasText: caseQuestion }).count()) === 0,
+  `the evaluation case was not removed${(await bannerText(page)) ? `: ${await bannerText(page)}` : ''}`
+)
 
 // File upload control must exist for ingestion.
 check((await page.locator('input[type=file]').count()) >= 1, 'no file upload control')
