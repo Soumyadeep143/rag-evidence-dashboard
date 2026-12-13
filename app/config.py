@@ -25,4 +25,7 @@ CHUNK_MAX = int(os.getenv("CHUNK_MAX", "1400"))
 CHUNK_MIN = int(os.getenv("CHUNK_MIN", "160"))
 CHUNK_OVERLAP = int(os.getenv("CHUNK_OVERLAP", "120"))
 UPLOAD_MAX_CHARS = int(os.getenv("UPLOAD_MAX_CHARS", "400000"))
+UPLOAD_MAX_BYTES = int(os.getenv("UPLOAD_MAX_BYTES", "1500000"))
+# Mutating requests allowed per client per minute; 0 disables the limiter.
+WRITE_RATE_LIMIT = int(os.getenv("WRITE_RATE_LIMIT", "30"))
 DEFAULT_COLLECTION = os.getenv("DEFAULT_COLLECTION", "fastapi-docs")

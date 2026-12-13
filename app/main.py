@@ -1,13 +1,17 @@
 """HTTP API for the retrieval evidence dashboard."""
 from __future__ import annotations
 
+import json
+import os
 import threading
 import time
 import uuid
+from collections import defaultdict, deque
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi.responses import JSONResponse, PlainTextResponse
 from pydantic import BaseModel, Field
 
 from . import answer as answer_mod
@@ -25,6 +29,8 @@ from .config import (
     EMBED_VERSION,
     THRESHOLD,
     TOP_K,
+    UPLOAD_MAX_BYTES,
+    WRITE_RATE_LIMIT,
 )
 from .embed import embed_query
 
@@ -35,12 +41,104 @@ async def lifespan(_: FastAPI):
         db.init_schema()
         corpus_mod.ensure_default_collection()
         corpus_mod.adopt_orphan_documents()
+        seeded = corpus_mod.seed_eval_cases()
+        if seeded:
+            print(f"eval dataset seeded with {seeded} cases", flush=True)
     except Exception as exc:  # the service still starts and /health reports it
         print(f"startup schema step failed: {type(exc).__name__}: {exc}", flush=True)
     yield
 
 
 app = FastAPI(title="Retrieval evidence dashboard", version="1.1.0", lifespan=lifespan)
+
+STARTED_AT = datetime.now(timezone.utc)
+# Render and Vercel both expose the commit they built; /health reports it so a
+# deployment can be checked against the commit it claims to serve.
+COMMIT = (
+    os.getenv("RENDER_GIT_COMMIT") or os.getenv("VERCEL_GIT_COMMIT_SHA") or os.getenv("GIT_COMMIT") or ""
+).strip()[:12]
+
+# Writes are rate limited per client: the corpus is public and writable, so a
+# runaway script should not be able to churn the index or the provider quota.
+WRITE_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
+WRITE_EXEMPT = {"/ask", "/compare"}  # reads that happen to use POST
+_WRITE_LOG: dict[str, deque] = defaultdict(deque)
+_WRITE_LOCK = threading.Lock()
+
+
+def _client_key(request: Request) -> str:
+    forwarded = request.headers.get("x-forwarded-for", "")
+    if forwarded:
+        return forwarded.split(",")[0].strip()
+    return request.client.host if request.client else "unknown"
+
+
+def _write_allowed(key: str) -> tuple[bool, int]:
+    if WRITE_RATE_LIMIT <= 0:
+        return True, 0
+    now = time.time()
+    with _WRITE_LOCK:
+        bucket = _WRITE_LOG[key]
+        while bucket and now - bucket[0] > 60:
+            bucket.popleft()
+        if len(bucket) >= WRITE_RATE_LIMIT:
+            return False, max(1, int(60 - (now - bucket[0])) + 1)
+        bucket.append(now)
+    return True, 0
+
+
+@app.middleware("http")
+async def request_context(request: Request, call_next):
+    """Give every request an id, log one structured line, and cap write bursts."""
+    request_id = (request.headers.get("x-request-id") or uuid.uuid4().hex[:12])[:32]
+    request.state.request_id = request_id
+    started = time.perf_counter()
+
+    if request.method in WRITE_METHODS and request.url.path not in WRITE_EXEMPT:
+        allowed, retry_after = _write_allowed(_client_key(request))
+        if not allowed:
+            response = JSONResponse(
+                status_code=429,
+                content={
+                    "detail": {
+                        "error": "rate_limited",
+                        "message": f"Too many write requests from this client. Try again in {retry_after} seconds.",
+                    }
+                },
+            )
+            response.headers["retry-after"] = str(retry_after)
+            response.headers["x-request-id"] = request_id
+            print(
+                json.dumps(
+                    {
+                        "event": "request",
+                        "request_id": request_id,
+                        "method": request.method,
+                        "path": request.url.path,
+                        "status": 429,
+                        "duration_ms": int((time.perf_counter() - started) * 1000),
+                    }
+                ),
+                flush=True,
+            )
+            return response
+
+    response = await call_next(request)
+    response.headers["x-request-id"] = request_id
+    print(
+        json.dumps(
+            {
+                "event": "request",
+                "request_id": request_id,
+                "method": request.method,
+                "path": request.url.path,
+                "status": response.status_code,
+                "duration_ms": int((time.perf_counter() - started) * 1000),
+            }
+        ),
+        flush=True,
+    )
+    return response
 
 _CACHE: dict[str, tuple[float, dict]] = {}
 _CACHE_LOCK = threading.Lock()
@@ -71,6 +169,13 @@ def _cache_put(key: str, payload: dict) -> None:
 class AskRequest(BaseModel):
     question: str = Field(min_length=3, max_length=500)
     top_k: int | None = Field(default=None, ge=1, le=12)
+    threshold: float | None = Field(default=None, ge=0.0, le=1.0)
+    collections: list[str] | None = Field(
+        default=None, max_length=10, description="Scope retrieval to these knowledge collections."
+    )
+    document_id: int | None = Field(default=None, ge=1, description="Scope retrieval to one document.")
+    heading: str | None = Field(default=None, max_length=200, description="Only chunks whose heading path contains this.")
+    source_path: str | None = Field(default=None, max_length=300, description="Only documents whose source path contains this.")
     retrieve_only: bool = Field(
         default=False, description="Return the retrieved passages and skip answer generation."
     )
@@ -89,6 +194,36 @@ class CollectionRequest(BaseModel):
     name: str = Field(min_length=2, max_length=80)
     description: str = Field(default="", max_length=300)
     licence: str = Field(default="", max_length=120)
+
+
+class SavedQueryRequest(BaseModel):
+    label: str = Field(min_length=2, max_length=80)
+    question: str = Field(min_length=3, max_length=500)
+    collections: list[str] | None = Field(default=None, max_length=10)
+    top_k: int | None = Field(default=None, ge=1, le=12)
+    threshold: float | None = Field(default=None, ge=0.0, le=1.0)
+    notes: str = Field(default="", max_length=500)
+
+
+class EvalCaseRequest(BaseModel):
+    question: str = Field(min_length=3, max_length=500)
+    expected_source: str = Field(default="", max_length=300)
+    required_facts: list[str] | str | None = None
+    must_refuse: bool = False
+
+
+class CompareConfig(BaseModel):
+    label: str = Field(min_length=1, max_length=40)
+    top_k: int = Field(ge=1, le=12)
+    threshold: float = Field(ge=0.0, le=1.0)
+
+
+class CompareRequest(BaseModel):
+    question: str = Field(min_length=3, max_length=500)
+    configs: list[CompareConfig] | None = Field(default=None, max_length=5)
+    collections: list[str] | None = Field(default=None, max_length=10)
+    document_id: int | None = Field(default=None, ge=1)
+    heading: str | None = Field(default=None, max_length=200)
 
 
 def _database_error(exc: Exception) -> HTTPException:
@@ -113,16 +248,293 @@ def _database_error(exc: Exception) -> HTTPException:
     )
 
 
+def _scope(collections: list[str] | None) -> list[str] | None:
+    if not collections:
+        return None
+    cleaned = sorted({str(item).strip() for item in collections if str(item).strip()})
+    return cleaned or None
+
+
+def _filters(payload) -> dict:
+    return {
+        "collections": _scope(getattr(payload, "collections", None)),
+        "document_id": getattr(payload, "document_id", None),
+        "heading": (getattr(payload, "heading", None) or "").strip() or None,
+        "source_path": (getattr(payload, "source_path", None) or "").strip() or None,
+    }
+
+
+def _search(question: str, top_k: int, filters: dict) -> dict:
+    """Embed once, search once. Raises on an embedding or database failure."""
+    embed_started = time.perf_counter()
+    vector = embed_query(question)
+    embed_ms = int((time.perf_counter() - embed_started) * 1000)
+    search_started = time.perf_counter()
+    with db.connection() as conn:
+        hits = retrieve.search(conn, vector, top_k, **filters)
+    return {"hits": hits, "embed_ms": embed_ms, "search_ms": int((time.perf_counter() - search_started) * 1000)}
+
+
+def _passages(hits: list[dict]) -> list[dict]:
+    return [
+        {
+            "n": index,
+            "document": hit["document"],
+            "document_id": hit.get("document_id"),
+            "collection": hit.get("collection", ""),
+            "url": hit["url"],
+            "source_path": hit["source_path"],
+            "heading_path": hit["heading_path"],
+            "similarity": round(hit["similarity"], 4),
+            "char_start": hit["char_start"],
+            "char_end": hit["char_end"],
+            "text": hit["text"],
+        }
+        for index, hit in enumerate(hits, start=1)
+    ]
+
+
+def _below(hits: list[dict]) -> list[dict]:
+    return [
+        {
+            "document": hit["document"],
+            "document_id": hit.get("document_id"),
+            "collection": hit.get("collection", ""),
+            "heading_path": hit["heading_path"],
+            "similarity": round(hit["similarity"], 4),
+            "url": hit["url"],
+        }
+        for hit in hits
+    ]
+
+
+@app.post("/ask")
+def ask(payload: AskRequest, request: Request) -> dict:
+    question = payload.question.strip()
+    top_k = payload.top_k or TOP_K
+    threshold = THRESHOLD if payload.threshold is None else payload.threshold
+    filters = _filters(payload)
+    trace_id = uuid.uuid4().hex[:12]
+    request_id = getattr(request.state, "request_id", None)
+
+    try:
+        embed_started = time.perf_counter()
+        vector = embed_query(question)
+        embed_ms = int((time.perf_counter() - embed_started) * 1000)
+    except Exception as exc:
+        raise HTTPException(
+            status_code=503, detail={"error": "embedding_unavailable", "message": f"Embedding failed: {exc}"}
+        ) from exc
+
+    search_started = time.perf_counter()
+    try:
+        with db.connection() as conn:
+            hits = retrieve.search(conn, vector, top_k, **filters)
+    except Exception as exc:
+        raise _database_error(exc) from exc
+    search_ms = int((time.perf_counter() - search_started) * 1000)
+
+    best = hits[0]["similarity"] if hits else 0.0
+    above = [hit for hit in hits if hit["similarity"] >= threshold]
+    passages = _passages(above)
+
+    result = {
+        "trace_id": trace_id,
+        "request_id": request_id,
+        "operation": "retrieval_only" if payload.retrieve_only else "answer_generation",
+        "question": question,
+        "threshold": threshold,
+        "top_k": top_k,
+        "filters": filters,
+        "best_similarity": round(best, 4),
+        "timings": {"embed_ms": embed_ms, "search_ms": search_ms, "answer_ms": 0},
+        "passages": passages,
+        "below_threshold": _below(hits[len(above):]),
+    }
+
+    def log(status: str, answer_ms: int = 0, cached: bool = False) -> None:
+        try:
+            corpus_mod.record_query(
+                {
+                    "trace_id": trace_id,
+                    "question": question,
+                    "operation": result["operation"],
+                    "status": status,
+                    "top_source": passages[0]["source_path"] if passages else None,
+                    "best_similarity": round(best, 4),
+                    "passage_count": len(passages),
+                    "embed_ms": embed_ms,
+                    "search_ms": search_ms,
+                    "answer_ms": answer_ms,
+                    "collections": ",".join(filters["collections"] or []),
+                    "document_id": filters["document_id"],
+                    "request_id": request_id,
+                    "cached": cached,
+                }
+            )
+        except Exception as exc:
+            print(f"query log write failed: {type(exc).__name__}: {exc}", flush=True)
+
+    if not above:
+        result.update(
+            {
+                "status": "no_evidence",
+                "answer": None,
+                "citations": [],
+                "note": (
+                    f"Nothing in scope scored at or above the relevance threshold ({threshold}). "
+                    "No answer was generated, because there is no evidence to support one. "
+                    f"Best score was {round(best, 3)}."
+                ),
+            }
+        )
+        log("no_evidence")
+        return result
+
+    if payload.retrieve_only:
+        result.update(
+            {
+                "status": "retrieved",
+                "answer": None,
+                "citations": [],
+                "note": "Retrieval only: the answer model was not called for this request.",
+            }
+        )
+        log("retrieved")
+        return result
+
+    cache_key = json.dumps([question.lower(), filters, top_k, threshold], sort_keys=True)
+    cached = _cache_get(cache_key)
+    if cached is not None:
+        result.update({**cached, "cached": True})
+        result["timings"]["answer_ms"] = cached.get("answer_ms", 0)
+        log(cached["status"], cached.get("answer_ms", 0), cached=True)
+        return result
+
+    generated = answer_mod.generate(question, passages)
+    result["timings"]["answer_ms"] = generated.get("answer_ms", 0)
+    result.update(
+        {
+            "status": generated["status"],
+            "answer": generated.get("answer"),
+            "citations": generated.get("citations", []),
+            "answer_model": generated.get("model"),
+            "note": generated.get("note"),
+            "retryable": generated.get("retryable", False),
+        }
+    )
+    if generated["status"] == "answered":
+        _cache_put(
+            cache_key,
+            {
+                "status": result["status"],
+                "answer": result["answer"],
+                "citations": result["citations"],
+                "answer_model": result.get("answer_model"),
+                "answer_ms": result["timings"]["answer_ms"],
+                "note": None,
+                "retryable": False,
+            },
+        )
+    log(result["status"], result["timings"]["answer_ms"])
+    return result
+
+
+def _default_compare_configs() -> list[CompareConfig]:
+    strict = CompareConfig(label="strict", top_k=min(4, TOP_K), threshold=min(0.95, round(THRESHOLD + 0.1, 2)))
+    baseline = CompareConfig(label="baseline", top_k=TOP_K, threshold=THRESHOLD)
+    loose = CompareConfig(label="loose", top_k=10, threshold=max(0.0, round(THRESHOLD - 0.1, 2)))
+    return [strict, baseline, loose]
+
+
+@app.post("/compare")
+def compare(payload: CompareRequest, request: Request) -> dict:
+    """Run one question against several retrieval configurations side by side.
+
+    One embedding and one search at the largest top_k, then each configuration's
+    threshold and cut-off are applied to that same ranked list, so the comparison
+    isolates the configuration instead of comparing two different searches.
+    """
+    configs = payload.configs or _default_compare_configs()
+    filters = _filters(payload)
+    trace_id = uuid.uuid4().hex[:12]
+    question = payload.question.strip()
+    try:
+        found = _search(question, max(config.top_k for config in configs), filters)
+    except Exception as exc:
+        raise _database_error(exc) from exc
+
+    hits = found["hits"]
+    outcomes = []
+    for config in configs:
+        kept = [hit for hit in hits[: config.top_k] if hit["similarity"] >= config.threshold]
+        cut = [hit for hit in hits[: config.top_k] if hit["similarity"] < config.threshold]
+        outcomes.append(
+            {
+                "label": config.label,
+                "top_k": config.top_k,
+                "threshold": config.threshold,
+                "passage_count": len(kept),
+                "passages": _passages(kept),
+                "dropped_by_threshold": _below(cut),
+                "best_similarity": round(hits[0]["similarity"], 4) if hits else 0.0,
+                "would_answer": bool(kept),
+            }
+        )
+    try:
+        corpus_mod.record_query(
+            {
+                "trace_id": trace_id,
+                "question": question,
+                "operation": "retrieval_comparison",
+                "status": "compared",
+                "top_source": hits[0]["source_path"] if hits else None,
+                "best_similarity": round(hits[0]["similarity"], 4) if hits else 0.0,
+                "passage_count": outcomes[0]["passage_count"] if outcomes else 0,
+                "embed_ms": found["embed_ms"],
+                "search_ms": found["search_ms"],
+                "answer_ms": 0,
+                "collections": ",".join(filters["collections"] or []),
+                "document_id": filters["document_id"],
+                "request_id": getattr(request.state, "request_id", None),
+            }
+        )
+    except Exception as exc:
+        print(f"query log write failed: {type(exc).__name__}: {exc}", flush=True)
+    return {
+        "trace_id": trace_id,
+        "request_id": getattr(request.state, "request_id", None),
+        "operation": "retrieval_comparison",
+        "question": question,
+        "filters": filters,
+        "ranked_pool": len(hits),
+        "timings": {"embed_ms": found["embed_ms"], "search_ms": found["search_ms"], "answer_ms": 0},
+        "configs": outcomes,
+    }
+
+
 @app.get("/health")
-def health() -> dict:
+def health(request: Request) -> dict:
     stats: dict = {}
-    error = None
+    failure = None
     try:
         stats = db.corpus_stats()
     except Exception as exc:
-        error = f"{type(exc).__name__}: {exc}"
+        failure = exc
+        # The detail belongs in the log, keyed by request id. A visitor gets a plain
+        # statement: driver errors can carry hosts and connection details.
+        print(
+            json.dumps(
+                {
+                    "event": "health_database_error",
+                    "request_id": getattr(request.state, "request_id", None),
+                    "error": f"{type(exc).__name__}: {exc}",
+                }
+            ),
+            flush=True,
+        )
     return {
-        "status": "ok" if error is None else "degraded",
+        "status": "ok" if failure is None else "degraded",
         "corpus": CORPUS_NAME,
         "licence": CORPUS_LICENCE,
         "documents": stats.get("documents"),
@@ -133,7 +545,12 @@ def health() -> dict:
         "answer_enabled": bool(answer_mod.GROQ_API_KEY),
         "threshold": THRESHOLD,
         "top_k": TOP_K,
-        "error": error,
+        "database": "ok" if failure is None else "unreachable",
+        "error": None if failure is None else "The corpus database is not reachable from the API right now.",
+        "commit": COMMIT or "unknown",
+        "started_at": STARTED_AT.isoformat(),
+        "uptime_seconds": int((datetime.now(timezone.utc) - STARTED_AT).total_seconds()),
+        "request_id": getattr(request.state, "request_id", None),
     }
 
 
@@ -168,6 +585,20 @@ def retrieval_config() -> dict:
             "max_tokens": 700,
         },
         "corpus": {"documents": stats.get("documents"), "chunks": stats.get("chunks")},
+        "retrieval": {
+            "mode": "dense cosine over pgvector; scope filters are applied to the ranked list",
+            "default_threshold": THRESHOLD,
+            "default_top_k": TOP_K,
+            "per_request_overrides": ["top_k", "threshold", "collections", "document_id", "heading", "source_path"],
+        },
+        "compare_defaults": [config.model_dump() for config in _default_compare_configs()],
+        "service": {
+            "commit": COMMIT or "unknown",
+            "started_at": STARTED_AT.isoformat(),
+            "uptime_seconds": int((datetime.now(timezone.utc) - STARTED_AT).total_seconds()),
+            "write_rate_limit_per_minute": WRITE_RATE_LIMIT,
+            "upload_max_bytes": UPLOAD_MAX_BYTES,
+        },
     }
 
 
@@ -265,148 +696,6 @@ def queries(limit: int = 20) -> dict:
         raise _database_error(exc) from exc
 
 
-@app.post("/ask")
-def ask(payload: AskRequest) -> dict:
-    question = payload.question.strip()
-    top_k = payload.top_k or TOP_K
-    trace_id = uuid.uuid4().hex[:12]
-    started = time.perf_counter()
-    try:
-        vector = embed_query(question)
-    except Exception as exc:
-        raise HTTPException(
-            status_code=503, detail={"error": "embedding_unavailable", "message": f"Embedding failed: {exc}"}
-        ) from exc
-    embed_ms = int((time.perf_counter() - started) * 1000)
-
-    search_started = time.perf_counter()
-    try:
-        with db.connection() as conn:
-            hits = retrieve.search(conn, vector, top_k)
-    except Exception as exc:
-        raise _database_error(exc) from exc
-    search_ms = int((time.perf_counter() - search_started) * 1000)
-
-    best = hits[0]["similarity"] if hits else 0.0
-    above = [hit for hit in hits if hit["similarity"] >= THRESHOLD]
-    passages = [
-        {
-            "n": index,
-            "document": hit["document"],
-            "url": hit["url"],
-            "source_path": hit["source_path"],
-            "heading_path": hit["heading_path"],
-            "similarity": round(hit["similarity"], 4),
-            "char_start": hit["char_start"],
-            "char_end": hit["char_end"],
-            "text": hit["text"],
-        }
-        for index, hit in enumerate(above, start=1)
-    ]
-
-    result = {
-        "trace_id": trace_id,
-        "operation": "retrieval_only" if payload.retrieve_only else "answer_generation",
-        "question": question,
-        "threshold": THRESHOLD,
-        "top_k": top_k,
-        "best_similarity": round(best, 4),
-        "timings": {"embed_ms": embed_ms, "search_ms": search_ms, "answer_ms": 0},
-        "passages": passages,
-        "below_threshold": [
-            {
-                "document": hit["document"],
-                "heading_path": hit["heading_path"],
-                "similarity": round(hit["similarity"], 4),
-                "url": hit["url"],
-            }
-            for hit in hits[len(above):]
-        ],
-    }
-
-    def log(status: str, answer_ms: int = 0) -> None:
-        try:
-            corpus_mod.record_query(
-                {
-                    "trace_id": trace_id,
-                    "question": question,
-                    "operation": result["operation"],
-                    "status": status,
-                    "top_source": passages[0]["source_path"] if passages else None,
-                    "best_similarity": round(best, 4),
-                    "passage_count": len(passages),
-                    "embed_ms": embed_ms,
-                    "search_ms": search_ms,
-                    "answer_ms": answer_ms,
-                }
-            )
-        except Exception as exc:
-            print(f"query log write failed: {type(exc).__name__}: {exc}", flush=True)
-
-    if not above:
-        result.update(
-            {
-                "status": "no_evidence",
-                "answer": None,
-                "citations": [],
-                "note": (
-                    f"Nothing in the corpus scored at or above the relevance threshold ({THRESHOLD}). "
-                    "No answer was generated, because there is no evidence to support one. "
-                    f"Best score was {round(best, 3)}."
-                ),
-            }
-        )
-        log("no_evidence")
-        return result
-
-    if payload.retrieve_only:
-        result.update(
-            {
-                "status": "retrieved",
-                "answer": None,
-                "citations": [],
-                "note": "Retrieval only: the answer model was not called for this request.",
-            }
-        )
-        log("retrieved")
-        return result
-
-    cache_key = question.lower()
-    cached = _cache_get(cache_key)
-    if cached is not None:
-        result.update({**cached, "cached": True})
-        result["timings"]["answer_ms"] = cached.get("answer_ms", 0)
-        log(cached["status"], cached.get("answer_ms", 0))
-        return result
-
-    generated = answer_mod.generate(question, passages)
-    result["timings"]["answer_ms"] = generated.get("answer_ms", 0)
-    result.update(
-        {
-            "status": generated["status"],
-            "answer": generated.get("answer"),
-            "citations": generated.get("citations", []),
-            "answer_model": generated.get("model"),
-            "note": generated.get("note"),
-            "retryable": generated.get("retryable", False),
-        }
-    )
-    if generated["status"] == "answered":
-        _cache_put(
-            cache_key,
-            {
-                "status": result["status"],
-                "answer": result["answer"],
-                "citations": result["citations"],
-                "answer_model": result.get("answer_model"),
-                "answer_ms": result["timings"]["answer_ms"],
-                "note": None,
-                "retryable": False,
-            },
-        )
-    log(result["status"], result["timings"]["answer_ms"])
-    return result
-
 
 _EVAL_STATE = {"running": False, "started_at": None, "error": None}
 _EVAL_LOCK = threading.Lock()
@@ -470,3 +759,230 @@ def eval_latest() -> dict:
             "detail": row[10],
         }
     }
+
+
+@app.get("/documents/{document_id}")
+def document_detail(document_id: int) -> dict:
+    try:
+        return {"document": corpus_mod.get_document(document_id)}
+    except corpus_mod.CorpusError as exc:
+        raise HTTPException(status_code=exc.status_code, detail={"error": exc.code, "message": str(exc)}) from exc
+    except Exception as exc:
+        raise _database_error(exc) from exc
+
+
+@app.post("/documents/upload")
+async def upload_file(
+    file: UploadFile = File(...),
+    title: str | None = Form(default=None),
+    collection: str | None = Form(default=None),
+    licence: str | None = Form(default=None),
+    url: str | None = Form(default=None),
+) -> dict:
+    """Ingest a markdown or text file. The JSON endpoint stays for scripted uploads."""
+    data = await file.read(UPLOAD_MAX_BYTES + 1)
+    try:
+        return corpus_mod.upload_file(
+            filename=file.filename or "",
+            data=data,
+            title=title,
+            collection=collection,
+            licence=licence,
+            url=url,
+        )
+    except corpus_mod.CorpusError as exc:
+        raise HTTPException(status_code=exc.status_code, detail={"error": exc.code, "message": str(exc)}) from exc
+    except Exception as exc:
+        raise _database_error(exc) from exc
+
+
+@app.get("/saved-queries")
+def saved_queries() -> dict:
+    try:
+        return {"queries": corpus_mod.list_saved_queries()}
+    except Exception as exc:
+        raise _database_error(exc) from exc
+
+
+@app.post("/saved-queries")
+def save_query(payload: SavedQueryRequest) -> dict:
+    try:
+        return {"query": corpus_mod.create_saved_query(payload.model_dump())}
+    except corpus_mod.CorpusError as exc:
+        raise HTTPException(status_code=exc.status_code, detail={"error": exc.code, "message": str(exc)}) from exc
+    except Exception as exc:
+        raise _database_error(exc) from exc
+
+
+@app.delete("/saved-queries/{query_id}")
+def remove_saved_query(query_id: int) -> dict:
+    try:
+        return corpus_mod.delete_saved_query(query_id)
+    except corpus_mod.CorpusError as exc:
+        raise HTTPException(status_code=exc.status_code, detail={"error": exc.code, "message": str(exc)}) from exc
+    except Exception as exc:
+        raise _database_error(exc) from exc
+
+
+@app.post("/saved-queries/{query_id}/run")
+def run_saved_query(query_id: int, request: Request) -> dict:
+    """Re-run a saved test query with the configuration it was saved under."""
+    try:
+        saved = corpus_mod.get_saved_query(query_id)
+    except corpus_mod.CorpusError as exc:
+        raise HTTPException(status_code=exc.status_code, detail={"error": exc.code, "message": str(exc)}) from exc
+    except Exception as exc:
+        raise _database_error(exc) from exc
+    top_k = saved["top_k"] or TOP_K
+    threshold = saved["threshold"] if saved["threshold"] is not None else THRESHOLD
+    filters = {"collections": saved["collections"] or None, "document_id": None, "heading": None, "source_path": None}
+    try:
+        found = _search(saved["question"], top_k, filters)
+    except Exception as exc:
+        raise _database_error(exc) from exc
+    kept = [hit for hit in found["hits"] if hit["similarity"] >= threshold]
+    return {
+        "saved_query": saved,
+        "operation": "retrieval_only",
+        "threshold": threshold,
+        "top_k": top_k,
+        "best_similarity": round(found["hits"][0]["similarity"], 4) if found["hits"] else 0.0,
+        "passages": _passages(kept),
+        "below_threshold": _below([hit for hit in found["hits"] if hit["similarity"] < threshold]),
+        "timings": {"embed_ms": found["embed_ms"], "search_ms": found["search_ms"], "answer_ms": 0},
+        "request_id": getattr(request.state, "request_id", None),
+    }
+
+
+@app.get("/eval/cases")
+def eval_cases() -> dict:
+    try:
+        return {"cases": corpus_mod.list_eval_cases()}
+    except Exception as exc:
+        raise _database_error(exc) from exc
+
+
+@app.post("/eval/cases")
+def add_eval_case(payload: EvalCaseRequest) -> dict:
+    try:
+        return {"case": corpus_mod.create_eval_case(payload.model_dump())}
+    except corpus_mod.CorpusError as exc:
+        raise HTTPException(status_code=exc.status_code, detail={"error": exc.code, "message": str(exc)}) from exc
+    except Exception as exc:
+        raise _database_error(exc) from exc
+
+
+@app.delete("/eval/cases/{case_id}")
+def remove_eval_case(case_id: int) -> dict:
+    try:
+        return corpus_mod.delete_eval_case(case_id)
+    except corpus_mod.CorpusError as exc:
+        raise HTTPException(status_code=exc.status_code, detail={"error": exc.code, "message": str(exc)}) from exc
+    except Exception as exc:
+        raise _database_error(exc) from exc
+
+
+@app.get("/eval/runs")
+def eval_runs(limit: int = 10) -> dict:
+    try:
+        with db.connection() as conn:
+            rows = conn.execute(
+                "select id, started_at, finished_at, retrieval_hit_rate, answer_correctness, cases_total,"
+                " top_k, threshold, answer_model from rag_eval_runs order by id desc limit %s",
+                (max(1, min(limit, 50)),),
+            ).fetchall()
+    except Exception as exc:
+        raise _database_error(exc) from exc
+    return {
+        "runs": [
+            {
+                "id": int(row[0]),
+                "started_at": row[1].isoformat(),
+                "finished_at": row[2].isoformat(),
+                "retrieval_hit_rate": float(row[3]),
+                "answer_correctness": float(row[4]),
+                "cases_total": int(row[5]),
+                "top_k": int(row[6]),
+                "threshold": float(row[7]),
+                "answer_model": row[8],
+            }
+            for row in rows
+        ]
+    }
+
+
+@app.get("/eval/runs/{run_id}/export")
+def export_eval_run(run_id: int, format: str = "json"):
+    """Download a stored eval run. JSON keeps the structure, CSV is one row per case."""
+    try:
+        with db.connection() as conn:
+            row = conn.execute(
+                "select id, started_at, finished_at, retrieval_hit_rate, answer_correctness, cases_total,"
+                " top_k, threshold, answer_model, embed_model, detail from rag_eval_runs where id = %s",
+                (run_id,),
+            ).fetchone()
+    except Exception as exc:
+        raise _database_error(exc) from exc
+    if not row:
+        raise HTTPException(
+            status_code=404, detail={"error": "eval_run_not_found", "message": f"Eval run {run_id} does not exist."}
+        )
+    payload = {
+        "id": int(row[0]),
+        "started_at": row[1].isoformat(),
+        "finished_at": row[2].isoformat(),
+        "retrieval_hit_rate": float(row[3]),
+        "answer_correctness": float(row[4]),
+        "cases_total": int(row[5]),
+        "top_k": int(row[6]),
+        "threshold": float(row[7]),
+        "answer_model": row[8],
+        "embed_model": row[9],
+        "detail": row[10],
+    }
+    if format == "csv":
+        import csv
+        import io
+
+        buffer = io.StringIO()
+        writer = csv.writer(buffer)
+        writer.writerow(
+            ["question", "expected_source", "retrieval_hit", "answer_correct", "answer_status", "top_source", "best_similarity"]
+        )
+        for case in payload["detail"].get("cases", []):
+            writer.writerow(
+                [
+                    case.get("question"),
+                    case.get("expected_source") or "",
+                    case.get("retrieval_hit"),
+                    case.get("answer_correct"),
+                    case.get("answer_status"),
+                    case.get("top_source") or "",
+                    case.get("best_similarity"),
+                ]
+            )
+        return PlainTextResponse(
+            buffer.getvalue(),
+            media_type="text/csv",
+            headers={"content-disposition": f'attachment; filename="eval-run-{run_id}.csv"'},
+        )
+    return JSONResponse(
+        payload,
+        headers={"content-disposition": f'attachment; filename="eval-run-{run_id}.json"'},
+    )
+
+
+@app.get("/maintenance/embeddings")
+def embeddings() -> dict:
+    try:
+        return corpus_mod.embedding_versions()
+    except Exception as exc:
+        raise _database_error(exc) from exc
+
+
+@app.post("/maintenance/reindex-stale")
+def reindex_stale(limit: int = 25) -> dict:
+    try:
+        return corpus_mod.reindex_stale(max(1, min(limit, 50)))
+    except Exception as exc:
+        raise _database_error(exc) from exc

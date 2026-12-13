@@ -1,6 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { API_BASE, UPSTREAM, api } from './api.js'
+import ComparePanel from './ComparePanel.jsx'
 import CorpusPanel from './CorpusPanel.jsx'
+import EvalDataset from './EvalDataset.jsx'
+import SavedQueries from './SavedQueries.jsx'
 
 const EXAMPLES = [
   'How do dependencies with yield work?',
@@ -86,6 +89,8 @@ export default function App() {
   const [config, setConfig] = useState(null)
   const [queries, setQueries] = useState([])
   const [retrieveOnly, setRetrieveOnly] = useState(false)
+  const [collectionList, setCollectionList] = useState([])
+  const [scope, setScope] = useState([])
   const answerRef = useRef(null)
 
   const loadHealth = useCallback(async () => {
@@ -114,6 +119,7 @@ export default function App() {
     api.corpus().then(setCorpus).catch(() => setCorpus(null))
     api.config().then(setConfig).catch(() => setConfig(null))
     api.queries().then((payload) => setQueries(payload.queries || [])).catch(() => setQueries([]))
+    api.collections().then((payload) => setCollectionList(payload.collections || [])).catch(() => setCollectionList([]))
   }, [loadHealth, loadEval])
 
   useEffect(() => {
@@ -130,7 +136,7 @@ export default function App() {
     setAsking(true)
     setAskError(null)
     try {
-      const payload = await api.ask(text, retrieveOnly)
+      const payload = await api.ask(text, { retrieveOnly, collections: scope })
       setResult(payload)
       api.queries().then((data) => setQueries(data.queries || [])).catch(() => {})
       requestAnimationFrame(() => answerRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }))
@@ -170,6 +176,10 @@ export default function App() {
   }
 
   const jump = (n) => document.getElementById(`passage-${n}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+
+  const toggleScope = (name) => {
+    setScope((current) => (current.includes(name) ? current.filter((item) => item !== name) : [...current, name]))
+  }
 
   const statusPill = result
     ? {
@@ -241,6 +251,29 @@ export default function App() {
             <input type="checkbox" checked={retrieveOnly} onChange={(event) => setRetrieveOnly(event.target.checked)} />
             Retrieval only, skip the answer model
           </label>
+          {collectionList.length > 1 ? (
+            <div className="scope">
+              <span className="scope-label tiny muted">Scope</span>
+              <button
+                type="button"
+                className={`chip ${scope.length === 0 ? 'chip-on' : ''}`}
+                onClick={() => setScope([])}
+              >
+                Every collection
+              </button>
+              {collectionList.map((collection) => (
+                <button
+                  key={collection.name}
+                  type="button"
+                  className={`chip ${scope.includes(collection.name) ? 'chip-on' : ''}`}
+                  onClick={() => toggleScope(collection.name)}
+                  title={`${collection.indexed_documents} indexed documents, ${collection.chunks} chunks`}
+                >
+                  {collection.name} · {collection.chunks}
+                </button>
+              ))}
+            </div>
+          ) : null}
           <div className="examples">
             {EXAMPLES.map((example) => (
               <button
@@ -267,6 +300,9 @@ export default function App() {
               <span className="mono tiny">{result.answer_model || health?.answer_model}</span>
               <span className="pill pill-muted mono" title="trace id, also written to the query log">trace {result.trace_id}</span>
               <span className="pill pill-muted">{result.operation === 'retrieval_only' ? 'retrieval only' : 'answer generation'}</span>
+              <span className="pill pill-muted">
+                {result.filters?.collections?.length ? `scoped to ${result.filters.collections.join(', ')}` : 'every collection'}
+              </span>
             </div>
           </div>
           {result.status === 'answered' ? (
@@ -319,6 +355,8 @@ export default function App() {
           ) : null}
         </section>
       ) : null}
+
+      <ComparePanel question={question} collections={scope} />
 
       <section className="card">
         <div className="card-head">
@@ -374,6 +412,14 @@ export default function App() {
         )}
       </section>
 
+      <SavedQueries
+        question={question}
+        collections={scope}
+        onLoad={(entry) => { setQuestion(entry.question); setScope(entry.collections || []) }}
+      />
+
+      <EvalDataset latestRunId={evaluation?.id} onChanged={loadEval} />
+
       <section className="card">
         <div className="card-head">
           <h2>Retrieval settings</h2>
@@ -386,6 +432,7 @@ export default function App() {
             <div><span className="cfg-label">Embedding</span><span className="cfg-value tiny">{config.embedding.model}</span><span className="cfg-sub tiny">{config.embedding.dimensions}d · {config.embedding.version}</span></div>
             <div><span className="cfg-label">Chunking</span><span className="cfg-value tiny">{config.chunking.strategy}</span><span className="cfg-sub tiny">target {config.chunking.target_chars}, max {config.chunking.max_chars}, overlap {config.chunking.overlap_chars}</span></div>
             <div><span className="cfg-label">Answer model</span><span className="cfg-value tiny">{config.answer.model}</span><span className="cfg-sub tiny">{config.answer.enabled ? 'enabled' : 'no key configured'}</span></div>
+            <div><span className="cfg-label">Serving commit</span><span className="cfg-value tiny mono">{config.service?.commit || health?.commit || 'unknown'}</span><span className="cfg-sub tiny">uptime {config.service?.uptime_seconds ?? health?.uptime_seconds ?? 0}s</span></div>
           </div>
         ) : <p className="empty">Configuration is not available.</p>}
       </section>

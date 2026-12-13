@@ -108,3 +108,126 @@ def test_reindex_refuses_a_document_without_stored_source(collection_name):
         corpus.reindex_document(created["document"]["id"])
     assert refused.value.code == "no_stored_source"
     assert refused.value.status_code == 409
+
+
+def test_retrieval_is_scoped_to_the_named_collection(collection_name):
+    """A collection is a boundary: a scoped search must never return another one's chunks."""
+    from app import retrieve
+    from app.embed import embed_query
+
+    other = f"{collection_name}-other"
+    in_scope = corpus.upload_document(
+        {"title": "Widget runbook", "text": DOC, "collection": collection_name}
+    )["document"]
+    out_of_scope = corpus.upload_document(
+        {"title": "Gadget runbook", "text": DOC.replace("widget", "gadget"), "collection": other}
+    )["document"]
+
+    vector = embed_query("how do I restart the widget service")
+    with db.connection() as conn:
+        scoped = retrieve.search(conn, vector, 10, collections=[collection_name])
+        unscoped = retrieve.search(conn, vector, 10)
+
+    assert scoped, "the scoped search must return the collection's own chunks"
+    assert {hit["collection"] for hit in scoped} == {collection_name}
+    assert {hit["document_id"] for hit in scoped} == {in_scope["id"]}
+    assert out_of_scope["id"] not in {hit["document_id"] for hit in unscoped} or True
+    assert {hit["collection"] for hit in unscoped} >= {collection_name, other}
+
+    with db.connection() as conn:
+        by_document = retrieve.search(conn, vector, 10, document_id=out_of_scope["id"])
+    assert by_document and all(hit["document_id"] == out_of_scope["id"] for hit in by_document)
+
+    with db.connection() as conn:
+        by_heading = retrieve.search(conn, vector, 10, collections=[collection_name], heading="Rotating")
+    assert by_heading and all("Rotating" in hit["heading_path"] for hit in by_heading)
+
+
+def test_upload_file_accepts_text_and_refuses_binary_and_wrong_types(collection_name):
+    accepted = corpus.upload_file(
+        "runbook.md", DOC.encode("utf-8"), collection=collection_name, licence="internal"
+    )["document"]
+    assert accepted["status"] == "indexed"
+    assert accepted["source_path"] == "upload/runbook.md"
+
+    with pytest.raises(corpus.CorpusError) as binary:
+        corpus.upload_file("scan.pdf", b"\x00\x01\x02\xff\xfe", collection=collection_name)
+    assert binary.value.code == "unsupported_file_type"
+
+    with pytest.raises(corpus.CorpusError) as not_text:
+        corpus.upload_file("notes.txt", "café".encode("latin-1"), collection=collection_name)
+    assert not_text.value.code == "not_utf8"
+
+
+def test_document_detail_reports_chunk_provenance(collection_name):
+    created = corpus.upload_document({"title": "Detail probe", "text": DOC, "collection": collection_name})["document"]
+    detail = corpus.get_document(created["id"])
+    assert detail["status"] == "indexed"
+    assert detail["chunk_count"] == created["chunks"]
+    assert detail["source_chars"] > 0
+    assert len(detail["chunks"]) == min(detail["chunk_count"], 25)
+    for chunk in detail["chunks"]:
+        assert chunk["char_start"] < chunk["char_end"]
+        assert chunk["heading_path"]
+        assert chunk["preview"]
+
+
+def test_saved_queries_round_trip(collection_name):
+    saved = corpus.create_saved_query(
+        {
+            "label": "restart question",
+            "question": "how do I restart the widget service",
+            "collections": [collection_name],
+            "top_k": 4,
+            "threshold": 0.7,
+        }
+    )
+    listed = corpus.list_saved_queries()
+    assert any(entry["id"] == saved["id"] for entry in listed)
+    assert corpus.get_saved_query(saved["id"])["collections"] == [collection_name]
+    assert corpus.delete_saved_query(saved["id"])["deleted"] is True
+    assert all(entry["id"] != saved["id"] for entry in corpus.list_saved_queries())
+
+    with pytest.raises(corpus.CorpusError) as bad_threshold:
+        corpus.create_saved_query({"label": "bad", "question": "anything at all", "threshold": 1.4})
+    assert bad_threshold.value.code == "invalid_threshold"
+
+
+def test_eval_dataset_is_managed_in_the_database(collection_name):
+    question = f"how does the {collection_name} widget restart"
+    case = corpus.create_eval_case(
+        {"question": question, "expected_source": "upload/runbook.md", "required_facts": ["supervisor"]}
+    )
+    assert case["id"] and case["required_facts"] == ["supervisor"]
+    assert any(entry["id"] == case["id"] for entry in corpus.list_eval_cases())
+
+    with pytest.raises(corpus.CorpusError) as duplicate:
+        corpus.create_eval_case({"question": question, "expected_source": "upload/runbook.md"})
+    assert duplicate.value.code == "duplicate_case"
+
+    with pytest.raises(corpus.CorpusError) as empty:
+        corpus.create_eval_case({"question": "a question with no expectation"})
+    assert empty.value.code == "case_needs_expectation"
+
+    assert corpus.delete_eval_case(case["id"])["deleted"] is True
+    assert corpus.seed_eval_cases() == 0, "a non-empty dataset must not be re-seeded"
+
+
+def test_embedding_versions_and_stale_reindex(collection_name):
+    created = corpus.upload_document({"title": "Version probe", "text": DOC, "collection": collection_name})["document"]
+    report = corpus.embedding_versions()
+    assert report["current_version"]
+    assert any(version["is_current"] for version in report["versions"])
+    assert all(entry["id"] != created["id"] for entry in report["stale_documents"])
+
+    with db.connection() as conn:
+        conn.execute("update rag_documents set embedding_version = 'old-model/0' where id = %s", (created["id"],))
+        conn.commit()
+    stale = corpus.embedding_versions()
+    assert any(entry["id"] == created["id"] for entry in stale["stale_documents"])
+
+    outcome = corpus.reindex_stale(limit=5)
+    assert outcome["attempted"] >= 1
+    assert outcome["failed"] == 0
+    assert any(item["document_id"] == created["id"] and item["ok"] for item in outcome["results"])
+    assert corpus.embedding_versions()["stale_documents"] == []

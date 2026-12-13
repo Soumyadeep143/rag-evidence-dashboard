@@ -11,19 +11,34 @@ from .config import DATABASE_URL
 from .schema import SCHEMA
 
 
+def _connect() -> psycopg.Connection:
+    if not DATABASE_URL:
+        raise RuntimeError("DATABASE_URL is not set")
+    return psycopg.connect(DATABASE_URL, connect_timeout=20)
 
 
 @contextmanager
 def connection() -> Iterator[psycopg.Connection]:
-    if not DATABASE_URL:
-        raise RuntimeError("DATABASE_URL is not set")
-    with psycopg.connect(DATABASE_URL, connect_timeout=20) as conn:
+    """A connection with the pgvector type registered.
+
+    Only usable once the schema exists: register_vector() resolves the `vector`
+    type at connect time, and a database that has never been initialised does not
+    have it yet.
+    """
+    with _connect() as conn:
         register_vector(conn)
         yield conn
 
 
 def init_schema() -> None:
-    with connection() as conn:
+    """Create the extension, the tables and the additive migrations.
+
+    Deliberately on a raw connection: on a virgin database the `vector` type does
+    not exist until `create extension vector` below has run, so a connection that
+    registers the type first would fail before this could create it. This is what
+    makes bring-your-own-Postgres and restore-from-backup work.
+    """
+    with _connect() as conn:
         conn.execute(SCHEMA)
         conn.commit()
 

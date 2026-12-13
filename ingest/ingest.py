@@ -70,7 +70,8 @@ def main() -> int:
             continue
         with db.connection() as conn:
             row = conn.execute(
-                "select id, status from rag_documents where source_path = %s", (relative,)
+                "select id, status from rag_documents where collection_id = %s and source_path = %s",
+                (collection["id"], relative),
             ).fetchone()
             if row and row[1] == "indexed":
                 print(f"{relative}: already indexed, skipped", flush=True)

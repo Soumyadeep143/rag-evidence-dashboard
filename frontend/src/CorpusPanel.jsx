@@ -17,6 +17,7 @@ export default function CorpusPanel({ onChanged }) {
   const [error, setError] = useState(null)
   const [report, setReport] = useState(null)
   const [checking, setChecking] = useState(false)
+  const [file, setFile] = useState(null)
 
   const load = useCallback(async () => {
     try {
@@ -44,6 +45,32 @@ export default function CorpusPanel({ onChanged }) {
         `Indexed document ${result.document.id} "${result.document.title}" into ${result.document.collection}: ${result.document.chunks} chunks.`
       )
       setForm({ ...EMPTY_FORM, collection: form.collection })
+      await load()
+      onChanged?.()
+    } catch (err) {
+      setError(err.message)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const uploadFile = async (event) => {
+    event.preventDefault()
+    if (!file) return
+    setBusy(true)
+    setMessage(null)
+    setError(null)
+    try {
+      const result = await api.uploadFile(file, {
+        collection: form.collection,
+        licence: form.licence,
+        title: form.title || undefined,
+      })
+      setMessage(
+        `Indexed ${result.document.title} into ${result.document.collection}: ${result.document.chunks} chunks from ${result.document.source_path}.`
+      )
+      setFile(null)
+      event.target.reset?.()
       await load()
       onChanged?.()
     } catch (err) {
@@ -135,6 +162,18 @@ export default function CorpusPanel({ onChanged }) {
             {busy ? 'Indexing…' : 'Index document'}
           </button>
         </div>
+      </form>
+
+      <form className="upload-file" onSubmit={uploadFile}>
+        <label>Upload a documentation file
+          <input
+            type="file"
+            accept=".md,.markdown,.txt,text/markdown,text/plain"
+            onChange={(event) => setFile(event.target.files?.[0] || null)}
+          />
+        </label>
+        <span className="tiny muted">Markdown or plain text, UTF-8, up to 1.5 MB. It goes into the collection above.</span>
+        <button type="submit" className="btn" disabled={busy || !file}>{busy ? 'Indexing…' : 'Upload and index'}</button>
       </form>
 
       <div className="collections">

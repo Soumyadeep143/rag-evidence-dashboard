@@ -29,6 +29,8 @@ def hit(similarity, source="tutorial/body.md", document="Body"):
         "document": document,
         "url": "https://example.test/body/",
         "source_path": source,
+        "collection": "fastapi-docs",
+        "document_id": 1,
         "similarity": similarity,
     }
 
@@ -42,7 +44,7 @@ def test_health_reports_corpus_and_models(client):
 
 
 def test_nothing_above_threshold_is_a_refusal(client, monkeypatch):
-    monkeypatch.setattr(main_module.retrieve, "search", lambda conn, vec, k: [hit(0.05)])
+    monkeypatch.setattr(main_module.retrieve, "search", lambda conn, vec, k, **filters: [hit(0.05)])
     called = {"answer": False}
     monkeypatch.setattr(
         main_module.answer_mod, "generate", lambda *a, **k: called.__setitem__("answer", True)
@@ -55,7 +57,7 @@ def test_nothing_above_threshold_is_a_refusal(client, monkeypatch):
 
 
 def test_passages_above_threshold_are_returned_with_provenance(client, monkeypatch):
-    monkeypatch.setattr(main_module.retrieve, "search", lambda conn, vec, k: [hit(0.71), hit(0.12)])
+    monkeypatch.setattr(main_module.retrieve, "search", lambda conn, vec, k, **filters: [hit(0.71), hit(0.12)])
     monkeypatch.setattr(
         main_module.answer_mod,
         "generate",
@@ -77,7 +79,7 @@ def test_passages_above_threshold_are_returned_with_provenance(client, monkeypat
 
 
 def test_answer_model_outage_keeps_the_evidence_and_hides_the_plumbing(client, monkeypatch):
-    monkeypatch.setattr(main_module.retrieve, "search", lambda conn, vec, k: [hit(0.8)])
+    monkeypatch.setattr(main_module.retrieve, "search", lambda conn, vec, k, **filters: [hit(0.8)])
     monkeypatch.setattr(
         main_module.answer_mod,
         "generate",
@@ -107,7 +109,7 @@ def test_repeated_question_is_served_from_cache(client, monkeypatch):
         return {"answer": "Use a model [1].", "status": "answered", "citations": [1],
                 "model": "m", "answer_ms": 3}
 
-    monkeypatch.setattr(main_module.retrieve, "search", lambda conn, vec, k: [hit(0.8)])
+    monkeypatch.setattr(main_module.retrieve, "search", lambda conn, vec, k, **filters: [hit(0.8)])
     monkeypatch.setattr(main_module.answer_mod, "generate", counted)
     first = client.post("/ask", json={"question": "cache me please"}).json()
     second = client.post("/ask", json={"question": "cache me please"}).json()
@@ -122,3 +124,126 @@ def test_embedding_failure_is_a_503(client, monkeypatch):
     monkeypatch.setattr(main_module, "embed_query", boom)
     response = client.post("/ask", json={"question": "anything at all"})
     assert response.status_code == 503
+
+
+def test_health_never_returns_the_database_exception(client, monkeypatch):
+    """A public health endpoint must not hand out hosts, driver internals or DSNs."""
+    import psycopg
+
+    def boom():
+        raise psycopg.OperationalError(
+            'connection to server at "db.internal.example" (10.0.0.7), port 5432 failed: '
+            "password authentication failed for user \"rag\""
+        )
+
+    monkeypatch.setattr(main_module.db, "corpus_stats", boom)
+    response = client.get("/health")
+    assert response.status_code == 200
+    body = response.json()
+    assert body["status"] == "degraded"
+    assert body["database"] == "unreachable"
+    text = response.text
+    for secret in ("db.internal.example", "10.0.0.7", "password authentication", "OperationalError"):
+        assert secret not in text, f"{secret!r} leaked through /health"
+    assert body["error"] and "reachable" in body["error"]
+
+
+def test_ask_passes_the_collection_scope_into_retrieval(client, monkeypatch):
+    seen = {}
+
+    def capture(conn, vector, top_k, **filters):
+        seen.update(filters, top_k=top_k)
+        return [hit(0.8)]
+
+    monkeypatch.setattr(main_module.retrieve, "search", capture)
+    monkeypatch.setattr(
+        main_module.answer_mod,
+        "generate",
+        lambda question, passages: {"answer": "a [1].", "status": "answered", "citations": [1], "model": "m", "answer_ms": 1},
+    )
+    body = client.post(
+        "/ask",
+        json={"question": "how do I declare a body", "collections": ["other-docs"], "document_id": 7, "heading": "Body"},
+    ).json()
+    assert seen["collections"] == ["other-docs"]
+    assert seen["document_id"] == 7
+    assert seen["heading"] == "Body"
+    assert body["filters"]["collections"] == ["other-docs"]
+
+
+def test_ask_without_a_scope_does_not_filter(client, monkeypatch):
+    seen = {}
+
+    def capture(conn, vector, top_k, **filters):
+        seen.update(filters)
+        return [hit(0.8)]
+
+    monkeypatch.setattr(main_module.retrieve, "search", capture)
+    monkeypatch.setattr(
+        main_module.answer_mod,
+        "generate",
+        lambda question, passages: {"answer": "a [1].", "status": "answered", "citations": [1], "model": "m", "answer_ms": 1},
+    )
+    client.post("/ask", json={"question": "how do I declare a body"})
+    assert seen["collections"] is None
+    assert seen["document_id"] is None
+
+
+def test_compare_applies_each_configuration_to_the_same_ranked_list(client, monkeypatch):
+    ranked = [hit(0.91), hit(0.80), hit(0.70), hit(0.60), hit(0.50)]
+    monkeypatch.setattr(main_module.retrieve, "search", lambda conn, vec, k, **filters: ranked[:k])
+    body = client.post(
+        "/compare",
+        json={
+            "question": "how do dependencies with yield work",
+            "configs": [
+                {"label": "strict", "top_k": 2, "threshold": 0.85},
+                {"label": "baseline", "top_k": 6, "threshold": 0.65},
+                {"label": "loose", "top_k": 10, "threshold": 0.55},
+            ],
+        },
+    ).json()
+    by_label = {config["label"]: config for config in body["configs"]}
+    assert by_label["strict"]["passage_count"] == 1
+    assert by_label["baseline"]["passage_count"] == 3
+    assert by_label["loose"]["passage_count"] == 4  # 0.50 sits under the 0.55 threshold
+    assert by_label["strict"]["would_answer"] is True
+    assert body["operation"] == "retrieval_comparison"
+
+
+def test_compare_reports_a_configuration_that_would_refuse(client, monkeypatch):
+    monkeypatch.setattr(main_module.retrieve, "search", lambda conn, vec, k, **filters: [hit(0.62)])
+    body = client.post(
+        "/compare",
+        json={"question": "an unanswerable question", "configs": [{"label": "strict", "top_k": 4, "threshold": 0.75}]},
+    ).json()
+    assert body["configs"][0]["would_answer"] is False
+    assert body["configs"][0]["passage_count"] == 0
+    assert body["configs"][0]["dropped_by_threshold"][0]["similarity"] == 0.62
+
+
+def test_write_rate_limit_stops_a_burst(client, monkeypatch):
+    monkeypatch.setattr(main_module, "WRITE_RATE_LIMIT", 2)
+    monkeypatch.setattr(main_module, "_WRITE_LOG", main_module.defaultdict(main_module.deque))
+    monkeypatch.setattr(main_module.corpus_mod, "create_saved_query", lambda payload: {"id": 1, **payload})
+    payload = {"label": "limit probe", "question": "does the limiter hold"}
+    assert client.post("/saved-queries", json=payload).status_code == 200
+    assert client.post("/saved-queries", json=payload).status_code == 200
+    third = client.post("/saved-queries", json=payload)
+    assert third.status_code == 429
+    assert third.json()["detail"]["error"] == "rate_limited"
+    assert third.headers["retry-after"].isdigit()
+
+
+def test_ask_is_not_subject_to_the_write_limit(client, monkeypatch):
+    """POST /ask is a read: it must keep working after the write burst is spent."""
+    monkeypatch.setattr(main_module, "WRITE_RATE_LIMIT", 1)
+    monkeypatch.setattr(main_module, "_WRITE_LOG", main_module.defaultdict(main_module.deque))
+    monkeypatch.setattr(main_module.retrieve, "search", lambda conn, vec, k, **filters: [hit(0.8)])
+    monkeypatch.setattr(
+        main_module.answer_mod,
+        "generate",
+        lambda question, passages: {"answer": "a [1].", "status": "answered", "citations": [1], "model": "m", "answer_ms": 1},
+    )
+    for _ in range(3):
+        assert client.post("/ask", json={"question": "how do I declare a body"}).status_code == 200

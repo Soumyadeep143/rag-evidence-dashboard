@@ -14,6 +14,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from app import answer as answer_mod  # noqa: E402
+from app import corpus as corpus_mod  # noqa: E402
 from app import db, retrieve  # noqa: E402
 from app.config import ANSWER_MODEL, EMBED_MODEL, THRESHOLD, TOP_K  # noqa: E402
 from app.embed import embed_query  # noqa: E402
@@ -26,8 +27,35 @@ def _facts_present(answer_text: str, facts: list[str]) -> bool:
     return bool(facts) and all(fact.lower() in lowered for fact in facts)
 
 
+def _load_cases() -> list[dict]:
+    """The dataset lives in the database so cases can be added without a deploy.
+
+    The shipped cases.json is the seed and the fallback for a database that has
+    not been seeded yet.
+    """
+    try:
+        rows = corpus_mod.list_eval_cases(active_only=True)
+    except Exception as exc:
+        print(f"eval dataset read failed ({type(exc).__name__}: {exc}); falling back to cases.json", flush=True)
+        rows = []
+    if rows:
+        return [
+            {
+                "id": f"case-{row['id']}",
+                "question": row["question"],
+                "expected_source": row["expected_source"],
+                "required_facts": row["required_facts"],
+                "expect_no_evidence": row["must_refuse"],
+            }
+            for row in rows
+        ]
+    return json.loads(CASES.read_text())
+
+
 def run(top_k: int = TOP_K, threshold: float = THRESHOLD) -> dict:
-    cases = json.loads(CASES.read_text())
+    cases = _load_cases()
+    if not cases:
+        raise RuntimeError("The evaluation dataset is empty: add at least one case before running it.")
     started = datetime.now(timezone.utc)
     details = []
     hits = 0

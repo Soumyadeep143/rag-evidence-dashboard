@@ -8,7 +8,9 @@ reports how many rows actually went, so "deleted" is a measured fact.
 from __future__ import annotations
 
 import hashlib
+import json
 from datetime import datetime, timezone
+from pathlib import Path
 
 import psycopg
 
@@ -18,6 +20,7 @@ from .config import (
     DEFAULT_COLLECTION,
     EMBED_MODEL,
     EMBED_VERSION,
+    UPLOAD_MAX_BYTES,
     UPLOAD_MAX_CHARS,
 )
 from .embed import embed_documents
@@ -162,12 +165,14 @@ def upload_document(payload: dict) -> dict:
                 code="duplicate_document",
             )
         existing_path = conn.execute(
-            "select id, content_hash from rag_documents where source_path = %s", (source_path,)
+            "select id, content_hash from rag_documents where collection_id = %s and source_path = %s",
+            (collection["id"], source_path),
         ).fetchone()
         if existing_path:
             raise CorpusError(
-                f"The source path {source_path} is already used by document {int(existing_path[0])}."
-                " Re-indexing replaces a document through delete then upload, so nothing is silently overwritten.",
+                f"The source path {source_path} is already used by document {int(existing_path[0])}"
+                f" in collection {collection_name}. Pick another source path, or re-index that document"
+                " to rebuild it in place; nothing is silently overwritten.",
                 status_code=409,
                 code="source_path_taken",
             )
@@ -403,7 +408,8 @@ def record_query(entry: dict) -> None:
     with db.connection() as conn:
         conn.execute(
             "insert into rag_query_log (trace_id, question, operation, status, top_source, best_similarity,"
-            " passage_count, embed_ms, search_ms, answer_ms) values (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)"
+            " passage_count, embed_ms, search_ms, answer_ms, collections, document_id, request_id, cached)"
+            " values (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)"
             " on conflict (trace_id) do nothing",
             (
                 entry["trace_id"],
@@ -416,6 +422,10 @@ def record_query(entry: dict) -> None:
                 entry.get("embed_ms"),
                 entry.get("search_ms"),
                 entry.get("answer_ms"),
+                entry.get("collections"),
+                entry.get("document_id"),
+                entry.get("request_id"),
+                bool(entry.get("cached", False)),
             ),
         )
         conn.commit()
@@ -425,7 +435,8 @@ def recent_queries(limit: int = 20) -> list[dict]:
     with db.connection() as conn:
         rows = conn.execute(
             "select trace_id, question, operation, status, top_source, best_similarity, passage_count,"
-            " embed_ms, search_ms, answer_ms, created_at from rag_query_log order by id desc limit %s",
+            " embed_ms, search_ms, answer_ms, created_at, collections, document_id, request_id, cached"
+            " from rag_query_log order by id desc limit %s",
             (limit,),
         ).fetchall()
     return [
@@ -441,6 +452,384 @@ def recent_queries(limit: int = 20) -> list[dict]:
             "search_ms": row[8],
             "answer_ms": row[9],
             "at": row[10].isoformat(),
+            "collections": row[11] or "",
+            "document_id": row[12],
+            "request_id": row[13],
+            "cached": bool(row[14]),
         }
         for row in rows
     ]
+
+
+# ---------------------------------------------------------------------------
+# Document inspection, file upload, embedding versions
+# ---------------------------------------------------------------------------
+
+ALLOWED_UPLOAD_SUFFIXES = (".md", ".markdown", ".txt")
+
+
+def get_document(document_id: int, chunk_limit: int = 25) -> dict:
+    """One document with its real metadata and the first chunks' provenance."""
+    with db.connection() as conn:
+        row = conn.execute(
+            "select d.id, c.name, d.title, d.source_path, d.url, d.licence, d.commit_sha, d.chunk_count,"
+            " d.status, d.content_hash, d.byte_size, d.failure_reason, d.embedding_version,"
+            " d.created_at, d.updated_at, coalesce(length(d.raw_text), 0)"
+            " from rag_documents d left join rag_collections c on c.id = d.collection_id"
+            " where d.id = %s",
+            (document_id,),
+        ).fetchone()
+        if not row:
+            raise CorpusError(f"Document {document_id} does not exist.", status_code=404, code="document_not_found")
+        chunks = conn.execute(
+            "select ord, heading_path, char_start, char_end, length(text), left(text, 160)"
+            " from rag_chunks where document_id = %s order by ord limit %s",
+            (document_id, chunk_limit),
+        ).fetchall()
+    return {
+        "id": int(row[0]),
+        "collection": row[1],
+        "title": row[2],
+        "source_path": row[3],
+        "url": row[4],
+        "licence": row[5],
+        "commit_sha": row[6],
+        "chunk_count": int(row[7]),
+        "status": row[8],
+        "content_hash": row[9],
+        "byte_size": row[10],
+        "failure_reason": row[11],
+        "embedding_version": row[12],
+        "created_at": row[13].isoformat(),
+        "updated_at": row[14].isoformat(),
+        "source_chars": int(row[15]),
+        "chunks": [
+            {
+                "ord": int(chunk[0]),
+                "heading_path": chunk[1],
+                "char_start": int(chunk[2]),
+                "char_end": int(chunk[3]),
+                "chars": int(chunk[4]),
+                "preview": chunk[5],
+            }
+            for chunk in chunks
+        ],
+        "chunks_shown": len(chunks),
+    }
+
+
+def upload_file(
+    filename: str,
+    data: bytes,
+    title: str | None = None,
+    collection: str | None = None,
+    licence: str | None = None,
+    url: str | None = None,
+) -> dict:
+    """Ingest an uploaded markdown or text file as one document.
+
+    The file is decoded strictly: a binary upload is refused rather than indexed as
+    mojibake, and the size limit is enforced on the bytes before anything is stored.
+    """
+    name = (filename or "").strip().replace("\\", "/").split("/")[-1]
+    if not name:
+        raise CorpusError("A file name is required.", code="filename_required")
+    if not name.lower().endswith(ALLOWED_UPLOAD_SUFFIXES):
+        raise CorpusError(
+            f"{name} is not a supported file type. Upload markdown or plain text"
+            f" ({', '.join(ALLOWED_UPLOAD_SUFFIXES)}).",
+            code="unsupported_file_type",
+        )
+    if not data:
+        raise CorpusError(f"{name} is empty.", code="empty_file")
+    if len(data) > UPLOAD_MAX_BYTES:
+        raise CorpusError(
+            f"{name} is {len(data)} bytes; the upload limit is {UPLOAD_MAX_BYTES} bytes.",
+            code="document_too_large",
+        )
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise CorpusError(f"{name} is not valid UTF-8 text: {exc}", code="not_utf8") from exc
+    return upload_document(
+        {
+            "title": (title or "").strip() or name,
+            "text": text,
+            "collection": collection,
+            "source_path": f"upload/{name}",
+            "licence": licence,
+            "url": url,
+        }
+    )
+
+
+def embedding_versions() -> dict:
+    """Which embedding versions are actually in the index, and how much is stale."""
+    with db.connection() as conn:
+        rows = conn.execute(
+            "select d.embedding_version, count(*) as documents, coalesce(sum(d.chunk_count), 0) as chunks,"
+            " count(*) filter (where d.status = 'indexed') as indexed"
+            " from rag_documents d group by d.embedding_version order by documents desc"
+        ).fetchall()
+        stale = conn.execute(
+            "select id, title, embedding_version from rag_documents"
+            " where status = 'indexed' and embedding_version <> %s order by id",
+            (EMBED_VERSION,),
+        ).fetchall()
+    return {
+        "current_version": EMBED_VERSION,
+        "current_model": EMBED_MODEL,
+        "versions": [
+            {
+                "version": row[0],
+                "documents": int(row[1]),
+                "indexed_documents": int(row[3]),
+                "chunks": int(row[2]),
+                "is_current": row[0] == EMBED_VERSION,
+            }
+            for row in rows
+        ],
+        "stale_documents": [
+            {"id": int(row[0]), "title": row[1], "embedding_version": row[2]} for row in stale
+        ],
+    }
+
+
+def reindex_stale(limit: int = 25) -> dict:
+    """Re-embed documents whose embedding version is not the current one.
+
+    Each document is rebuilt through the same path as a manual re-index, so a
+    failure lands on that document as `failed` with its reason and the rest still
+    run. Nothing is reported as migrated that did not come back `indexed`.
+    """
+    stale = embedding_versions()["stale_documents"]
+    batch = stale[: max(1, limit)]
+    results = []
+    for entry in batch:
+        try:
+            outcome = reindex_document(entry["id"])
+            results.append(
+                {
+                    "document_id": entry["id"],
+                    "title": entry["title"],
+                    "ok": True,
+                    "chunks_before": outcome["chunks_before"],
+                    "chunks_after": outcome["chunks_after"],
+                    "embedding_version": outcome["embedding_version_after"],
+                }
+            )
+        except CorpusError as exc:
+            results.append(
+                {"document_id": entry["id"], "title": entry["title"], "ok": False, "error": str(exc), "code": exc.code}
+            )
+    remaining = len(embedding_versions()["stale_documents"])
+    return {
+        "current_version": EMBED_VERSION,
+        "attempted": len(batch),
+        "succeeded": sum(1 for item in results if item["ok"]),
+        "failed": sum(1 for item in results if not item["ok"]),
+        "remaining_stale": remaining,
+        "results": results,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Saved test queries
+# ---------------------------------------------------------------------------
+
+
+def _clean_scope(collections) -> str:
+    if isinstance(collections, str):
+        items = [piece.strip() for piece in collections.split(",")]
+    else:
+        items = [str(piece).strip() for piece in (collections or [])]
+    return ",".join(sorted({item for item in items if item}))
+
+
+def list_saved_queries() -> list[dict]:
+    with db.connection() as conn:
+        rows = conn.execute(
+            "select id, label, question, collections, top_k, threshold, notes, created_at"
+            " from rag_saved_queries order by id desc"
+        ).fetchall()
+    return [
+        {
+            "id": int(row[0]),
+            "label": row[1],
+            "question": row[2],
+            "collections": [piece for piece in (row[3] or "").split(",") if piece],
+            "top_k": row[4],
+            "threshold": row[5],
+            "notes": row[6],
+            "created_at": row[7].isoformat(),
+        }
+        for row in rows
+    ]
+
+
+def create_saved_query(payload: dict) -> dict:
+    label = (payload.get("label") or "").strip()
+    question = (payload.get("question") or "").strip()
+    notes = (payload.get("notes") or "").strip()
+    if len(label) < 2:
+        raise CorpusError("A label of at least 2 characters is required.", code="label_required")
+    if len(question) < 3:
+        raise CorpusError("A question of at least 3 characters is required.", code="question_required")
+    top_k = payload.get("top_k")
+    threshold = payload.get("threshold")
+    if top_k is not None and not (1 <= int(top_k) <= 12):
+        raise CorpusError("top_k must be between 1 and 12.", code="invalid_top_k")
+    if threshold is not None and not (0.0 <= float(threshold) <= 1.0):
+        raise CorpusError("threshold must be between 0 and 1.", code="invalid_threshold")
+    with db.connection() as conn:
+        row = conn.execute(
+            "insert into rag_saved_queries (label, question, collections, top_k, threshold, notes)"
+            " values (%s, %s, %s, %s, %s, %s) returning id, created_at",
+            (
+                label[:80],
+                question[:500],
+                _clean_scope(payload.get("collections")),
+                None if top_k is None else int(top_k),
+                None if threshold is None else float(threshold),
+                notes[:500],
+            ),
+        ).fetchone()
+        conn.commit()
+    return {
+        "id": int(row[0]),
+        "label": label[:80],
+        "question": question[:500],
+        "collections": [piece for piece in _clean_scope(payload.get("collections")).split(",") if piece],
+        "top_k": None if top_k is None else int(top_k),
+        "threshold": None if threshold is None else float(threshold),
+        "notes": notes[:500],
+        "created_at": row[1].isoformat(),
+    }
+
+
+def get_saved_query(query_id: int) -> dict:
+    for entry in list_saved_queries():
+        if entry["id"] == query_id:
+            return entry
+    raise CorpusError(f"Saved query {query_id} does not exist.", status_code=404, code="saved_query_not_found")
+
+
+def delete_saved_query(query_id: int) -> dict:
+    with db.connection() as conn:
+        result = conn.execute("delete from rag_saved_queries where id = %s", (query_id,))
+        conn.commit()
+    if not result.rowcount:
+        raise CorpusError(f"Saved query {query_id} does not exist.", status_code=404, code="saved_query_not_found")
+    return {"deleted": True, "id": query_id}
+
+
+# ---------------------------------------------------------------------------
+# Evaluation dataset
+# ---------------------------------------------------------------------------
+
+
+def list_eval_cases(active_only: bool = False) -> list[dict]:
+    with db.connection() as conn:
+        rows = conn.execute(
+            "select id, question, expected_source, required_facts, must_refuse, active, created_at"
+            " from rag_eval_cases"
+            + (" where active" if active_only else "")
+            + " order by id"
+        ).fetchall()
+    return [
+        {
+            "id": int(row[0]),
+            "question": row[1],
+            "expected_source": row[2],
+            "required_facts": list(row[3] or []),
+            "must_refuse": bool(row[4]),
+            "active": bool(row[5]),
+            "created_at": row[6].isoformat(),
+        }
+        for row in rows
+    ]
+
+
+def create_eval_case(payload: dict) -> dict:
+    question = (payload.get("question") or "").strip()
+    expected_source = (payload.get("expected_source") or "").strip()
+    facts = payload.get("required_facts") or []
+    must_refuse = bool(payload.get("must_refuse"))
+    if len(question) < 3:
+        raise CorpusError("A question of at least 3 characters is required.", code="question_required")
+    if not must_refuse and not expected_source:
+        raise CorpusError(
+            "Give the source file this question should retrieve, or mark the case as one that must be refused.",
+            code="case_needs_expectation",
+        )
+    if isinstance(facts, str):
+        facts = [piece.strip() for piece in facts.split(",") if piece.strip()]
+    facts = [str(fact).strip()[:120] for fact in facts if str(fact).strip()]
+    with db.connection() as conn:
+        try:
+            row = conn.execute(
+                "insert into rag_eval_cases (question, expected_source, required_facts, must_refuse)"
+                " values (%s, %s, %s::jsonb, %s) returning id, created_at",
+                (question[:500], expected_source[:300], json.dumps(facts), must_refuse),
+            ).fetchone()
+        except psycopg.errors.UniqueViolation as exc:
+            conn.rollback()
+            raise CorpusError(
+                "That question is already in the evaluation dataset.", status_code=409, code="duplicate_case"
+            ) from exc
+        conn.commit()
+    return {
+        "id": int(row[0]),
+        "question": question[:500],
+        "expected_source": expected_source[:300],
+        "required_facts": facts,
+        "must_refuse": must_refuse,
+        "active": True,
+        "created_at": row[1].isoformat(),
+    }
+
+
+def set_eval_case_active(case_id: int, active: bool) -> dict:
+    with db.connection() as conn:
+        result = conn.execute("update rag_eval_cases set active = %s where id = %s", (active, case_id))
+        conn.commit()
+    if not result.rowcount:
+        raise CorpusError(f"Eval case {case_id} does not exist.", status_code=404, code="case_not_found")
+    return {"id": case_id, "active": active}
+
+
+def delete_eval_case(case_id: int) -> dict:
+    with db.connection() as conn:
+        result = conn.execute("delete from rag_eval_cases where id = %s", (case_id,))
+        conn.commit()
+    if not result.rowcount:
+        raise CorpusError(f"Eval case {case_id} does not exist.", status_code=404, code="case_not_found")
+    return {"deleted": True, "id": case_id}
+
+
+def seed_eval_cases() -> int:
+    """Load the shipped labelled cases into an empty dataset. Idempotent."""
+    with db.connection() as conn:
+        existing = int(conn.execute("select count(*) from rag_eval_cases").fetchone()[0])
+    if existing:
+        return 0
+    path = Path(__file__).resolve().parents[1] / "evals" / "cases.json"
+    if not path.exists():
+        return 0
+    cases = json.loads(path.read_text())
+    inserted = 0
+    with db.connection() as conn:
+        for case in cases:
+            result = conn.execute(
+                "insert into rag_eval_cases (question, expected_source, required_facts, must_refuse)"
+                " values (%s, %s, %s::jsonb, %s) on conflict (question) do nothing",
+                (
+                    case["question"][:500],
+                    (case.get("expected_source") or "")[:300],
+                    json.dumps(case.get("required_facts", [])),
+                    bool(case.get("expect_no_evidence")),
+                ),
+            )
+            inserted += int(result.rowcount or 0)
+        conn.commit()
+    return inserted

@@ -2,15 +2,15 @@ const RAW = import.meta.env.VITE_API_BASE_URL || '/api'
 export const API_BASE = RAW.replace(/\/$/, '')
 export const UPSTREAM = 'https://rag-evidence-api.onrender.com'
 
-async function request(path, { method = 'GET', body, timeout = 60000 } = {}) {
+async function request(path, { method = 'GET', body, form, timeout = 60000 } = {}) {
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), timeout)
   let response
   try {
     response = await fetch(API_BASE + path, {
       method,
-      headers: body ? { 'Content-Type': 'application/json' } : undefined,
-      body: body ? JSON.stringify(body) : undefined,
+      headers: form ? undefined : body ? { 'Content-Type': 'application/json' } : undefined,
+      body: form ? form : body ? JSON.stringify(body) : undefined,
       signal: controller.signal,
     })
   } catch (error) {
@@ -26,9 +26,16 @@ async function request(path, { method = 'GET', body, timeout = 60000 } = {}) {
   }
   if (!response.ok) {
     const detail = payload?.detail
-    throw new Error((typeof detail === 'string' && detail) || `Request failed with status ${response.status}`)
+    const message = typeof detail === 'string' ? detail : detail?.message || detail?.error
+    throw new Error(message || `Request failed with status ${response.status}`)
   }
   return payload
+}
+
+function scopeBody(question, collections) {
+  const body = { question }
+  if (collections && collections.length) body.collections = collections
+  return body
 }
 
 export const api = {
@@ -39,11 +46,35 @@ export const api = {
   documents: () => request('/documents'),
   queries: () => request('/queries'),
   consistency: () => request('/maintenance/consistency'),
+  embeddings: () => request('/maintenance/embeddings'),
+  reindexStale: () => request('/maintenance/reindex-stale', { method: 'POST', body: {}, timeout: 180000 }),
   upload: (payload) => request('/documents', { method: 'POST', body: payload, timeout: 120000 }),
+  uploadFile: (file, fields) => {
+    const form = new FormData()
+    form.append('file', file)
+    Object.entries(fields || {}).forEach(([key, value]) => { if (value) form.append(key, value) })
+    return request('/documents/upload', { method: 'POST', form, timeout: 180000 })
+  },
+  document: (id) => request(`/documents/${id}`),
   removeDocument: (id) => request(`/documents/${id}`, { method: 'DELETE', timeout: 60000 }),
   reindex: (id) => request(`/documents/${id}/reindex`, { method: 'POST', body: {}, timeout: 120000 }),
-  ask: (question, retrieveOnly = false) =>
-    request('/ask', { method: 'POST', body: { question, retrieve_only: retrieveOnly }, timeout: 90000 }),
+  ask: (question, { retrieveOnly = false, collections = [] } = {}) =>
+    request('/ask', {
+      method: 'POST',
+      body: { ...scopeBody(question, collections), retrieve_only: retrieveOnly },
+      timeout: 90000,
+    }),
+  compare: (question, collections = []) =>
+    request('/compare', { method: 'POST', body: scopeBody(question, collections), timeout: 90000 }),
+  savedQueries: () => request('/saved-queries'),
+  saveQuery: (payload) => request('/saved-queries', { method: 'POST', body: payload, timeout: 60000 }),
+  deleteSavedQuery: (id) => request(`/saved-queries/${id}`, { method: 'DELETE', timeout: 60000 }),
+  runSavedQuery: (id) => request(`/saved-queries/${id}/run`, { method: 'POST', body: {}, timeout: 90000 }),
+  evalCases: () => request('/eval/cases'),
+  addEvalCase: (payload) => request('/eval/cases', { method: 'POST', body: payload, timeout: 60000 }),
+  deleteEvalCase: (id) => request(`/eval/cases/${id}`, { method: 'DELETE', timeout: 60000 }),
+  evalRuns: () => request('/eval/runs'),
   latestEval: () => request('/eval/latest'),
   runEval: () => request('/eval/run', { method: 'POST', body: {}, timeout: 45000 }),
+  exportUrl: (runId, format) => `${API_BASE}/eval/runs/${runId}/export?format=${format}`,
 }

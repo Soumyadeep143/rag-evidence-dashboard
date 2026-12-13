@@ -52,8 +52,11 @@ alter table rag_documents add column if not exists created_at timestamptz not nu
 alter table rag_documents add column if not exists updated_at timestamptz not null default now();
 alter table rag_documents alter column url set default '';
 
-create unique index if not exists rag_documents_source_path_idx
-  on rag_documents (source_path);
+-- A source path identifies a document inside its collection. Two collections may
+-- legitimately hold the same runbook, so the uniqueness is composite.
+drop index if exists rag_documents_source_path_idx;
+create unique index if not exists rag_documents_collection_source_path_idx
+  on rag_documents (collection_id, source_path);
 
 create table if not exists rag_chunks (
   id serial primary key,
@@ -85,6 +88,37 @@ create table if not exists rag_query_log (
 );
 
 create index if not exists rag_query_log_created_idx on rag_query_log (created_at desc);
+alter table rag_query_log add column if not exists collections text;
+alter table rag_query_log add column if not exists document_id int;
+alter table rag_query_log add column if not exists request_id text;
+alter table rag_query_log add column if not exists cached boolean not null default false;
+
+-- A saved test query is a question plus the retrieval configuration it was
+-- judged under, so a result can be reproduced instead of remembered.
+create table if not exists rag_saved_queries (
+  id serial primary key,
+  label text not null,
+  question text not null,
+  collections text not null default '',
+  top_k int,
+  threshold double precision,
+  notes text not null default '',
+  created_at timestamptz not null default now()
+);
+
+-- The evaluation dataset is data, not a file in the repo: cases can be added,
+-- retired and re-run without a deploy.
+create table if not exists rag_eval_cases (
+  id serial primary key,
+  question text not null,
+  expected_source text not null default '',
+  required_facts jsonb not null default '[]'::jsonb,
+  must_refuse boolean not null default false,
+  active boolean not null default true,
+  created_at timestamptz not null default now()
+);
+
+create unique index if not exists rag_eval_cases_question_idx on rag_eval_cases (question);
 
 create table if not exists rag_eval_runs (
   id serial primary key,

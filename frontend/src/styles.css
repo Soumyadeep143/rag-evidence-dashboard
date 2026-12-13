@@ -191,3 +191,67 @@ a { color: var(--accent); }
 .wake-spinner { flex: none; width: 12px; height: 12px; margin-top: 3px; border-radius: 50%;
   border: 2px solid rgba(251, 191, 36, 0.35); border-top-color: var(--warn); animation: spin 0.9s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
+
+/* Scope chips, configuration comparison and the dataset editor */
+.scope {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem;
+  margin-top: 0.5rem;
+}
+.scope-label { text-transform: uppercase; letter-spacing: 0.08em; font-size: 0.68rem; }
+.chip-on {
+  border-style: solid;
+  border-color: rgba(94, 234, 212, 0.55);
+  color: var(--accent);
+  background: var(--accent-dim);
+}
+.compare-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 0.9rem;
+  margin-top: 0.8rem;
+}
+.compare-col {
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 0.8rem 0.9rem;
+  background: var(--panel-2);
+  min-width: 0;
+}
+.compare-head { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; }
+.compare-label { font-weight: 600; text-transform: capitalize; }
+.compare-meta { color: var(--muted); margin-top: 0.2rem; }
+.compare-count { font-size: 1.1rem; font-weight: 600; margin: 0.5rem 0 0.3rem; }
+.compare-list { margin: 0; padding-left: 1.1rem; display: flex; flex-direction: column; gap: 0.35rem; }
+.compare-list li { min-width: 0; }
+.compare-doc { display: block; overflow-wrap: anywhere; }
+.save-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 0.6rem;
+  margin: 0.4rem 0 0.2rem;
+}
+.save-row label { flex: 1 1 220px; min-width: 0; }
+.saved-run {
+  margin-top: 0.8rem;
+  border-top: 1px solid var(--line);
+  padding-top: 0.7rem;
+}
+.saved-passages { margin: 0.5rem 0 0; padding-left: 1.1rem; }
+.upload-file {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.6rem;
+  margin: 0.6rem 0 0.2rem;
+}
+.upload-file label { flex: 1 1 240px; min-width: 0; }
+.upload-file input[type='file'] { padding: 0.35rem 0; }
+
+@media (max-width: 600px) {
+  .compare-grid { grid-template-columns: 1fr; }
+  .upload-file, .save-row { flex-direction: column; align-items: stretch; }
+}
