@@ -152,4 +152,28 @@ alter table rag_eval_runs add column if not exists retrieval_mode text not null 
 -- in the top k.
 alter table rag_eval_runs add column if not exists top1_accuracy double precision;
 alter table rag_eval_runs add column if not exists mrr double precision;
+-- A run is written as it goes, not at the end: a deploy or a crash then costs the
+-- cases not yet reached instead of the whole run, and the duration of a partial run
+-- is still a recorded fact.
+alter table rag_eval_runs add column if not exists status text not null default 'finished';
+alter table rag_eval_runs add column if not exists cases_done int not null default 0;
+
+create table if not exists rag_eval_case_results (
+  id bigserial primary key,
+  run_id int not null references rag_eval_runs(id) on delete cascade,
+  case_key text not null,
+  question text not null,
+  suite text not null default 'seed',
+  expected_source text not null default '',
+  retrieved_sources jsonb not null default '[]'::jsonb,
+  expected_rank int,
+  best_similarity double precision,
+  retrieval_hit boolean not null default false,
+  answer_correct boolean not null default false,
+  answer_status text,
+  created_at timestamptz not null default now(),
+  unique (run_id, case_key)
+);
+
+create index if not exists rag_eval_case_results_run_idx on rag_eval_case_results (run_id);
 """

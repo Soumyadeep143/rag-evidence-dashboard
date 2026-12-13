@@ -287,3 +287,41 @@ def test_hybrid_mode_finds_an_exact_rare_token_that_dense_ordering_ignores(colle
     assert hybrid[0]["fused"] is not None and hybrid[0]["fused"] > 0
     assert all(hit["fused"] is None for hit in dense), "dense mode must not report a fused score"
     assert len(dense) >= 1
+
+
+def test_an_interrupted_eval_run_keeps_its_cases_and_is_closed_out(collection_name):
+    """A deploy kills the worker mid-run. The cases it reached must survive, and the
+    run must not sit as `running` for ever."""
+    from evals.run_eval import _record_case, _start_run
+
+    run_id = _start_run(5, 6, 0.65, "dense")
+    _record_case(
+        run_id,
+        1,
+        {
+            "id": "case-x",
+            "question": "does an interrupted run keep its cases",
+            "suite": "expanded",
+            "expected_source": "upload/runbook.md",
+            "retrieved_sources": ["upload/runbook.md"],
+            "expected_rank": 1,
+            "best_similarity": 0.9,
+            "retrieval_hit": True,
+            "answer_correct": True,
+            "answer_status": "answered",
+        },
+    )
+    with db.connection() as conn:
+        row = conn.execute("select status, cases_done, cases_total from rag_eval_runs where id = %s", (run_id,)).fetchone()
+        stored = conn.execute("select count(*) from rag_eval_case_results where run_id = %s", (run_id,)).fetchone()[0]
+    assert row[0] == "running" and row[1] == 1 and row[2] == 5
+    assert stored == 1, "the case reached before the interruption must be on disk"
+
+    with db.connection() as conn:
+        conn.execute("update rag_eval_runs set started_at = now() - interval '2 hours' where id = %s", (run_id,))
+        conn.commit()
+    assert corpus.close_interrupted_eval_runs(minutes=30) >= 1
+    with db.connection() as conn:
+        assert conn.execute("select status from rag_eval_runs where id = %s", (run_id,)).fetchone()[0] == "interrupted"
+        conn.execute("delete from rag_eval_runs where id = %s", (run_id,))
+        conn.commit()

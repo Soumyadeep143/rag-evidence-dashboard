@@ -42,6 +42,9 @@ async def lifespan(_: FastAPI):
         db.init_schema()
         corpus_mod.ensure_default_collection()
         corpus_mod.adopt_orphan_documents()
+        interrupted = corpus_mod.close_interrupted_eval_runs()
+        if interrupted:
+            print(f"marked {interrupted} eval run(s) interrupted by a restart", flush=True)
         closed = corpus_mod.fail_stuck_processing()
         if closed:
             print(f"closed {closed} ingestion(s) left in processing by an interrupted request", flush=True)
@@ -777,7 +780,7 @@ def eval_latest() -> dict:
         row = conn.execute(
             "select id, started_at, finished_at, retrieval_hit_rate, answer_correctness,"
             " cases_total, top_k, threshold, answer_model, embed_model, detail, retrieval_mode,"
-            " top1_accuracy, mrr from rag_eval_runs order by id desc limit 1"
+            " top1_accuracy, mrr, status, cases_done from rag_eval_runs order by id desc limit 1"
         ).fetchone()
     if not row:
         return {"run": None, **state}
@@ -798,6 +801,8 @@ def eval_latest() -> dict:
             "retrieval_mode": row[11],
             "top1_accuracy": row[12],
             "mrr": row[13],
+            "status": row[14],
+            "cases_done": row[15],
         }
     }
 

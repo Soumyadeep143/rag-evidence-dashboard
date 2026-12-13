@@ -105,12 +105,61 @@ def _load_cases() -> list[dict]:
     return json.loads(CASES.read_text())
 
 
+def _start_run(total: int, top_k: int, threshold: float, mode: str) -> int:
+    """Open the run before any work, so a run that never finishes is still visible."""
+    with db.connection() as conn:
+        row = conn.execute(
+            "insert into rag_eval_runs (started_at, finished_at, retrieval_hit_rate, answer_correctness,"
+            " cases_total, top_k, threshold, answer_model, embed_model, retrieval_mode, detail, status, cases_done)"
+            " values (now(), now(), 0, 0, %s, %s, %s, %s, %s, %s, '{}'::jsonb, 'running', 0) returning id",
+            (
+                total,
+                top_k,
+                threshold,
+                ANSWER_MODEL if answer_mod.GROQ_API_KEY else "none (retrieval only)",
+                EMBED_MODEL,
+                mode,
+            ),
+        ).fetchone()
+        conn.commit()
+    return int(row[0])
+
+
+def _record_case(run_id: int, done: int, detail: dict) -> None:
+    """Persist one case the moment it finishes, and advance the run's progress."""
+    with db.connection() as conn:
+        conn.execute(
+            "insert into rag_eval_case_results (run_id, case_key, question, suite, expected_source,"
+            " retrieved_sources, expected_rank, best_similarity, retrieval_hit, answer_correct, answer_status)"
+            " values (%s, %s, %s, %s, %s, %s::jsonb, %s, %s, %s, %s, %s)"
+            " on conflict (run_id, case_key) do update set retrieval_hit = excluded.retrieval_hit,"
+            " answer_correct = excluded.answer_correct, answer_status = excluded.answer_status,"
+            " expected_rank = excluded.expected_rank, best_similarity = excluded.best_similarity",
+            (
+                run_id,
+                detail["id"],
+                detail["question"],
+                detail.get("suite", "seed"),
+                detail["expected_source"] or "",
+                json.dumps(detail["retrieved_sources"]),
+                detail["expected_rank"],
+                detail["best_similarity"],
+                detail["retrieval_hit"],
+                detail["answer_correct"],
+                detail["answer_status"],
+            ),
+        )
+        conn.execute("update rag_eval_runs set cases_done = %s where id = %s", (done, run_id))
+        conn.commit()
+
+
 def run(top_k: int = TOP_K, threshold: float = THRESHOLD, mode: str | None = None) -> dict:
     effective_mode = (mode or RETRIEVAL_MODE).lower()
     cases = _load_cases()
     if not cases:
         raise RuntimeError("The evaluation dataset is empty: add at least one case before running it.")
     started = datetime.now(timezone.utc)
+    run_id = _start_run(len(cases), top_k, threshold, effective_mode)
     details = []
     hits = 0
     correct = 0
@@ -165,6 +214,8 @@ def run(top_k: int = TOP_K, threshold: float = THRESHOLD, mode: str | None = Non
                 "suite": case.get("suite", "seed"),
             }
         )
+        # Written as it finishes: a run killed by a deploy keeps every case it reached.
+        _record_case(run_id, len(details), details[-1])
         print(
             f"{case['id']:<18} hit={str(bool(retrieval_hit)):<5} correct={str(bool(answer_correct)):<5}"
             f" best={best:.3f} status={generated.get('status')}",
@@ -201,18 +252,16 @@ def run(top_k: int = TOP_K, threshold: float = THRESHOLD, mode: str | None = Non
         },
     }
     with db.connection() as conn:
-        row = conn.execute(
-            "insert into rag_eval_runs (started_at, finished_at, retrieval_hit_rate,"
-            " answer_correctness, cases_total, top_k, threshold, answer_model, embed_model,"
-            " retrieval_mode, top1_accuracy, mrr, detail)"
-            " values (%(started_at)s, %(finished_at)s, %(retrieval_hit_rate)s,"
-            " %(answer_correctness)s, %(cases_total)s, %(top_k)s, %(threshold)s,"
-            " %(answer_model)s, %(embed_model)s, %(retrieval_mode)s, %(top1_accuracy)s,"
-            " %(mrr)s, %(detail)s) returning id",
-            {**run_row, "detail": json.dumps(run_row["detail"])},
-        ).fetchone()
+        conn.execute(
+            "update rag_eval_runs set finished_at = %(finished_at)s, retrieval_hit_rate = %(retrieval_hit_rate)s,"
+            " answer_correctness = %(answer_correctness)s, cases_total = %(cases_total)s, top_k = %(top_k)s,"
+            " threshold = %(threshold)s, answer_model = %(answer_model)s, embed_model = %(embed_model)s,"
+            " retrieval_mode = %(retrieval_mode)s, top1_accuracy = %(top1_accuracy)s, mrr = %(mrr)s,"
+            " detail = %(detail)s, status = 'finished', cases_done = %(cases_done)s where id = %(id)s",
+            {**run_row, "detail": json.dumps(run_row["detail"]), "id": run_id, "cases_done": len(details)},
+        )
         conn.commit()
-    run_row["id"] = int(row[0])
+    run_row["id"] = run_id
     return run_row
 
 

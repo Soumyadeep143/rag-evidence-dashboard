@@ -864,3 +864,17 @@ def fail_stuck_processing(minutes: int = 30) -> int:
         )
         conn.commit()
     return int(result.rowcount or 0)
+
+
+def close_interrupted_eval_runs(minutes: int = 30) -> int:
+    """A run whose process died stays `running` for ever otherwise. Called at
+    startup, so a deploy that killed an eval leaves an interrupted run with its
+    partial case results rather than a phantom."""
+    with db.connection() as conn:
+        result = conn.execute(
+            "update rag_eval_runs set status = 'interrupted', finished_at = now()"
+            " where status = 'running' and started_at < now() - (%s || ' minutes')::interval",
+            (str(int(minutes)),),
+        )
+        conn.commit()
+    return int(result.rowcount or 0)
