@@ -96,6 +96,11 @@ No new variable is required for this pass. `python-multipart` was added to
   site on an idle instance, is the acceptance test. The fix is a paid instance with
   more than one worker, or running the eval out of process; both are deployment
   decisions, not code.
+- **A deploy and an in-flight eval cannot coexist.** The eval runs in a worker
+  thread, so a redeploy (or any restart) kills it: the run is lost with no record and
+  the API reports no error, only that nothing is running. Measured twice tonight — two
+  fifty-case runs died mid-flight when a push triggered a Render deploy. Run the eval
+  when the deployment is settled, and do not push while it runs.
 - An upload of a new document can also return 502 from the proxy while the ingestion
   completes server side. A document left in `processing` by an interruption is now
   reported by the consistency check and closed out at the next startup.
