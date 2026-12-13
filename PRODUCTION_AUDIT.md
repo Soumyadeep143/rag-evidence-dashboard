@@ -34,8 +34,8 @@ decision), NOT APPLICABLE.
 | Model says passages are insufficient | status pill + note | `answer.py` `INSUFFICIENT_EVIDENCE` branch | `status: insufficient`, no answer shown |
 | Uncited answer is not presented as fact | `status: uncited` pill + note | `answer.py` citation check | observed on the `body-model` eval case |
 | Eval panel | reads `GET /api/eval/latest`, button calls `POST /api/eval/run` | `evals/run_eval.py` writes `rag_eval_runs` | run id 1 stored: hit 0.9, correctness 0.5, 10 cases, timestamp |
-| Corpus list | `GET /api/corpus` | `rag_documents` | 145 documents with source path, title, page URL, chunk count |
-| Health strip | `GET /api/health` | counts + model + threshold | documents 145, chunks 1192, threshold 0.65, answer_enabled true |
+| Corpus list | `GET /api/corpus` | `rag_documents` | 159 documents with source path, title, page URL, chunk count |
+| Health strip | `GET /api/health` | counts + model + threshold | documents 159, chunks 2622, threshold 0.65, answer_enabled true |
 
 ## 3. Configuration and secrets
 

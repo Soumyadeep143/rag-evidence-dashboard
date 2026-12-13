@@ -26,8 +26,7 @@ how many actually went, so "deleted" is measured rather than assumed.
 
 The FastAPI documentation source, read from
 [fastapi/fastapi](https://github.com/fastapi/fastapi) at commit
-`a11076c7e22a1d756f3641e7e4a8d8b4b886b229` (MIT licence). 145 markdown source
-files, 1192 chunks. Every chunk stores its file path, the heading path inside that
+`a11076c7e22a1d756f3641e7e4a8d8b4b886b229` (MIT licence). 159 markdown source files, 2622 chunks. Every chunk stores its file path, the heading path inside that
 file and its character offsets, and every document stores the URL of the rendered
 page, so a reader can open the original and check the passage.
 

@@ -12,7 +12,7 @@ Live URLs on 2026-12-13:
 | Frontend | Vercel project `rag-evidence`, root `frontend`, git-linked to `Soumyadeep143/rag-evidence-dashboard` | production from 4572517 (no frontend change in d15745e) |
 | API | Render web service `rag-evidence-api`, Singapore, free plan, `PYTHON_VERSION=3.11.9` | live on d15745e |
 | Database | Supabase Postgres with pgvector, session pooler | schema created at startup, idempotent |
-| Corpus | FastAPI documentation at commit a11076c7 (MIT) | 145 documents, 1192 chunks |
+| Corpus | FastAPI documentation at commit a11076c7 (MIT) | 159 documents, 2622 chunks |
 
 Both deploys are push-triggered. The two manual Render deploys in the first hour
 were while diagnosing an initial build failure: the service defaulted to a Python
@@ -46,12 +46,12 @@ The frontend holds no secrets. It calls `/api/*` on its own origin and
 
 ## Verified after deploy, on the live URL
 
-- `GET /health` -> `status: ok`, 145 documents, 1192 chunks, embedding version
+- `GET /health` -> `status: ok`, 159 documents, 2622 chunks, embedding version
   `bge-small-en-v1.5/onnx/1`.
 - `GET /config` -> threshold 0.65, top_k 6, chunking target 900 / overlap 120.
-- `GET /collections` -> `fastapi-docs`, 145/145 indexed, 1192 chunks.
+- `GET /collections` -> `fastapi-docs`, 159/159 indexed, 2622 chunks.
 - `GET /maintenance/consistency` -> `ok: true`, 0 issues.
-- `GET /api/documents` through the Vercel proxy -> 145 documents.
+- `GET /api/documents` through the Vercel proxy -> 159 documents.
 - The upload / duplicate / ask / retrieve-only / delete / ask-again sequence in
   TEST_REPORT.md, run against the deployed API.
 
