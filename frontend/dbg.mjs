@@ -1,0 +1,17 @@
+import { chromium } from 'playwright'
+const b = await chromium.launch()
+const p = await b.newPage({ viewport: { width: 1440, height: 900 } })
+p.on('pageerror', (e) => console.log('PAGEERROR:', e.message, '\n', e.stack))
+p.on('console', (m) => { if (m.type() === 'error') console.log('CONSOLE:', m.text()) })
+await p.goto('http://localhost:5173', { waitUntil: 'networkidle' })
+await p.fill('#question', 'How do dependencies with yield work?')
+const resp = p.waitForResponse((r) => r.url().includes('/compare'))
+await p.getByRole('button', { name: /Compare configurations/ }).click()
+const r = await resp
+const body = await r.json()
+console.log('status', r.status(), 'keys', Object.keys(body))
+console.log('config0 keys', Object.keys(body.configs?.[0] || {}))
+console.log('passage0', JSON.stringify(body.configs?.[0]?.passages?.[0])?.slice(0, 200))
+await p.waitForTimeout(1500)
+await p.screenshot({ path: '/tmp/shots/compare-dbg.png', fullPage: true })
+await b.close()

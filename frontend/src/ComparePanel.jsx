@@ -48,7 +48,7 @@ export default function ComparePanel({ question, collections }) {
         <>
           <p className="tiny muted">
             {result.ranked_pool} chunks ranked in scope{result.filters.collections ? ` (${result.filters.collections.join(', ')})` : ''} ·
-            best similarity <strong>{result.best_similarity.toFixed(3)}</strong> · trace <span className="mono">{result.trace_id}</span>
+            best similarity <strong>{(result.best_similarity ?? result.configs[0]?.best_similarity ?? 0).toFixed(3)}</strong> · trace <span className="mono">{result.trace_id}</span>
           </p>
           <div className="compare-grid">
             {result.configs.map((config) => (

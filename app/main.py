@@ -507,6 +507,7 @@ def compare(payload: CompareRequest, request: Request) -> dict:
         "operation": "retrieval_comparison",
         "question": question,
         "filters": filters,
+        "best_similarity": round(hits[0]["similarity"], 4) if hits else 0.0,
         "ranked_pool": len(hits),
         "timings": {"embed_ms": found["embed_ms"], "search_ms": found["search_ms"], "answer_ms": 0},
         "configs": outcomes,
