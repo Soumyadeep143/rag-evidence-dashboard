@@ -27,6 +27,30 @@ def _facts_present(answer_text: str, facts: list[str]) -> bool:
     return bool(facts) and all(fact.lower() in lowered for fact in facts)
 
 
+def ranking_metrics(cases: list[dict]) -> dict:
+    """Top-1 accuracy and MRR over the cases that name a source.
+
+    A retrieval hit rate says "the source was somewhere in the top k"; with a
+    small dataset that number saturates and cannot separate two retrievers. These
+    two do, and they cost nothing: the ranking is already in the retrieved list.
+    """
+    ranked = 0
+    top1 = 0
+    reciprocal = 0.0
+    for case in cases:
+        expected = (case.get("expected_source") or "").strip()
+        if not expected:
+            continue
+        ranked += 1
+        sources = case.get("sources") or []
+        rank = sources.index(expected) + 1 if expected in sources else None
+        if rank == 1:
+            top1 += 1
+        if rank:
+            reciprocal += 1.0 / rank
+    return {"ranked_cases": ranked, "top1": top1, "mrr": (reciprocal / ranked) if ranked else None}
+
+
 def _load_cases() -> list[dict]:
     """The dataset lives in the database so cases can be added without a deploy.
 
@@ -61,6 +85,7 @@ def run(top_k: int = TOP_K, threshold: float = THRESHOLD, mode: str | None = Non
     details = []
     hits = 0
     correct = 0
+
     for position, case in enumerate(cases):
         if position:
             time.sleep(1.5)
@@ -71,6 +96,10 @@ def run(top_k: int = TOP_K, threshold: float = THRESHOLD, mode: str | None = Non
         above = [hit for hit in found if hit["similarity"] >= threshold]
         sources = [hit["source_path"] for hit in above]
         best = found[0]["similarity"] if found else 0.0
+
+        rank = None
+        if not case.get("expect_no_evidence") and case.get("expected_source"):
+            rank = sources.index(case["expected_source"]) + 1 if case["expected_source"] in sources else None
 
         if case.get("expect_no_evidence"):
             retrieval_hit = not above
@@ -97,6 +126,7 @@ def run(top_k: int = TOP_K, threshold: float = THRESHOLD, mode: str | None = Non
                 "retrieved_sources": sources,
                 "best_similarity": round(best, 4),
                 "retrieval_hit": bool(retrieval_hit),
+                "expected_rank": rank,
                 "answer_correct": bool(answer_correct),
                 "answer_status": generated.get("status"),
                 "answer": generated.get("answer"),
@@ -112,11 +142,22 @@ def run(top_k: int = TOP_K, threshold: float = THRESHOLD, mode: str | None = Non
         )
     finished = datetime.now(timezone.utc)
     total = len(cases)
+    metrics = ranking_metrics(
+        [
+            {
+                "expected_source": "" if detail["expect_no_evidence"] else detail["expected_source"],
+                "sources": detail["retrieved_sources"],
+            }
+            for detail in details
+        ]
+    )
     run_row = {
         "started_at": started,
         "finished_at": finished,
         "retrieval_hit_rate": hits / total,
         "answer_correctness": correct / total,
+        "top1_accuracy": (metrics["top1"] / metrics["ranked_cases"]) if metrics["ranked_cases"] else None,
+        "mrr": metrics["mrr"],
         "cases_total": total,
         "top_k": top_k,
         "threshold": threshold,
@@ -129,10 +170,11 @@ def run(top_k: int = TOP_K, threshold: float = THRESHOLD, mode: str | None = Non
         row = conn.execute(
             "insert into rag_eval_runs (started_at, finished_at, retrieval_hit_rate,"
             " answer_correctness, cases_total, top_k, threshold, answer_model, embed_model,"
-            " retrieval_mode, detail)"
+            " retrieval_mode, top1_accuracy, mrr, detail)"
             " values (%(started_at)s, %(finished_at)s, %(retrieval_hit_rate)s,"
             " %(answer_correctness)s, %(cases_total)s, %(top_k)s, %(threshold)s,"
-            " %(answer_model)s, %(embed_model)s, %(retrieval_mode)s, %(detail)s) returning id",
+            " %(answer_model)s, %(embed_model)s, %(retrieval_mode)s, %(top1_accuracy)s,"
+            " %(mrr)s, %(detail)s) returning id",
             {**run_row, "detail": json.dumps(run_row["detail"])},
         ).fetchone()
         conn.commit()
@@ -145,6 +187,8 @@ if __name__ == "__main__":
     result = run()
     print(
         f"retrieval hit rate {result['retrieval_hit_rate'] * 100:.1f}% | "
+        f"top-1 {None if result['top1_accuracy'] is None else round(result['top1_accuracy'] * 100, 1)}% | "
+        f"MRR {None if result['mrr'] is None else round(result['mrr'], 3)} | "
         f"answer correctness {result['answer_correctness'] * 100:.1f}% | "
         f"{result['cases_total']} cases in {time.perf_counter() - began:.1f}s"
     )

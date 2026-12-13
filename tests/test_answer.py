@@ -25,3 +25,34 @@ def test_missing_key_reports_retrieval_only(monkeypatch):
     result = answer.generate("q", [{"document": "d", "heading_path": "", "text": "t"}])
     assert result["status"] == "no_answer_model"
     assert result["answer"] is None
+
+
+def test_ranking_metrics_reward_the_right_source_at_rank_one():
+    """A hit rate cannot separate two retrievers that both find the source; top-1
+    and MRR can, so the arithmetic is asserted directly."""
+    import sys
+    from pathlib import Path
+
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    from evals.run_eval import ranking_metrics
+
+    cases = [
+        {"expected_source": "a.md", "sources": ["a.md", "b.md"]},
+        {"expected_source": "c.md", "sources": ["b.md", "c.md"]},
+        {"expected_source": "d.md", "sources": ["b.md", "e.md"]},
+    ]
+    metrics = ranking_metrics(cases)
+    assert metrics["ranked_cases"] == 3
+    assert metrics["top1"] == 1
+    assert round(metrics["mrr"], 4) == round((1 + 0.5 + 0) / 3, 4)
+
+
+def test_ranking_metrics_ignore_cases_with_no_expected_source():
+    import sys
+    from pathlib import Path
+
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    from evals.run_eval import ranking_metrics
+
+    metrics = ranking_metrics([{"expected_source": "", "sources": ["x.md"]}])
+    assert metrics == {"ranked_cases": 0, "top1": 0, "mrr": None}

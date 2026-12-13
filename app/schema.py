@@ -142,4 +142,9 @@ create table if not exists rag_eval_runs (
 );
 
 alter table rag_eval_runs add column if not exists retrieval_mode text not null default 'dense';
+-- Ranking quality, computed from the same retrieval the run already did: a hit
+-- rate alone cannot separate two retrievers that both find the source somewhere
+-- in the top k.
+alter table rag_eval_runs add column if not exists top1_accuracy double precision;
+alter table rag_eval_runs add column if not exists mrr double precision;
 """

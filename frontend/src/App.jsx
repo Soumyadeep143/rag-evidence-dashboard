@@ -399,6 +399,10 @@ export default function App() {
                 <span className="stat-value">{(evaluation.retrieval_hit_rate * 100).toFixed(1)}%</span></div>
               <div className="stat"><span className="stat-label">Answer correctness</span>
                 <span className="stat-value">{(evaluation.answer_correctness * 100).toFixed(1)}%</span></div>
+              <div className="stat"><span className="stat-label">Top-1 source</span>
+                <span className="stat-value">{evaluation.top1_accuracy == null ? '–' : `${(evaluation.top1_accuracy * 100).toFixed(1)}%`}</span></div>
+              <div className="stat"><span className="stat-label">MRR</span>
+                <span className="stat-value">{evaluation.mrr == null ? '–' : evaluation.mrr.toFixed(3)}</span></div>
               <div className="stat"><span className="stat-label">Cases</span>
                 <span className="stat-value">{evaluation.cases_total}</span></div>
               <div className="stat"><span className="stat-label">Last run</span>
@@ -424,7 +428,9 @@ export default function App() {
             </div>
             <p className="tiny muted">
               Run with {evaluation.answer_model} for answers and {evaluation.embed_model} for embeddings,
-              top_k {evaluation.top_k}, threshold {evaluation.threshold.toFixed(2)}.
+              top_k {evaluation.top_k}, threshold {evaluation.threshold.toFixed(2)},
+              retrieval {evaluation.retrieval_mode || 'dense'}. Hit rate says the source was somewhere in
+              the top k; top-1 and MRR say how high it ranked.
             </p>
           </>
         ) : (

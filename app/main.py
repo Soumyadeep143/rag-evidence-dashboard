@@ -775,8 +775,8 @@ def eval_latest() -> dict:
     with db.connection() as conn:
         row = conn.execute(
             "select id, started_at, finished_at, retrieval_hit_rate, answer_correctness,"
-            " cases_total, top_k, threshold, answer_model, embed_model, detail, retrieval_mode"
-            " from rag_eval_runs order by id desc limit 1"
+            " cases_total, top_k, threshold, answer_model, embed_model, detail, retrieval_mode,"
+            " top1_accuracy, mrr from rag_eval_runs order by id desc limit 1"
         ).fetchone()
     if not row:
         return {"run": None, **state}
@@ -795,6 +795,8 @@ def eval_latest() -> dict:
             "embed_model": row[9],
             "detail": row[10],
             "retrieval_mode": row[11],
+            "top1_accuracy": row[12],
+            "mrr": row[13],
         }
     }
 
@@ -926,7 +928,8 @@ def eval_runs(limit: int = 10) -> dict:
         with db.connection() as conn:
             rows = conn.execute(
                 "select id, started_at, finished_at, retrieval_hit_rate, answer_correctness, cases_total,"
-                " top_k, threshold, answer_model, retrieval_mode from rag_eval_runs order by id desc limit %s",
+                " top_k, threshold, answer_model, retrieval_mode, top1_accuracy, mrr"
+                " from rag_eval_runs order by id desc limit %s",
                 (max(1, min(limit, 50)),),
             ).fetchall()
     except Exception as exc:
@@ -944,6 +947,8 @@ def eval_runs(limit: int = 10) -> dict:
                 "threshold": float(row[7]),
                 "answer_model": row[8],
                 "retrieval_mode": row[9],
+                "top1_accuracy": row[10],
+                "mrr": row[11],
             }
             for row in rows
         ]
@@ -957,8 +962,8 @@ def export_eval_run(run_id: int, format: str = "json"):
         with db.connection() as conn:
             row = conn.execute(
                 "select id, started_at, finished_at, retrieval_hit_rate, answer_correctness, cases_total,"
-                " top_k, threshold, answer_model, embed_model, detail, retrieval_mode"
-                " from rag_eval_runs where id = %s",
+                " top_k, threshold, answer_model, embed_model, detail, retrieval_mode,"
+                " top1_accuracy, mrr from rag_eval_runs where id = %s",
                 (run_id,),
             ).fetchone()
     except Exception as exc:
@@ -980,6 +985,8 @@ def export_eval_run(run_id: int, format: str = "json"):
         "embed_model": row[9],
         "detail": row[10],
         "retrieval_mode": row[11],
+        "top1_accuracy": row[12],
+        "mrr": row[13],
     }
     if format == "csv":
         import csv
