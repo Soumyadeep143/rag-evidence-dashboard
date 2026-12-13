@@ -5,6 +5,7 @@ import threading
 import time
 import uuid
 from contextlib import asynccontextmanager
+from datetime import datetime, timezone
 
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel, Field
@@ -397,21 +398,44 @@ def ask(payload: AskRequest) -> dict:
     return result
 
 
-@app.post("/eval/run")
-def eval_run() -> dict:
+_EVAL_STATE = {"running": False, "started_at": None, "error": None}
+_EVAL_LOCK = threading.Lock()
+
+
+def _run_eval_in_background() -> None:
     from evals.run_eval import run as run_eval
 
     try:
         result = run_eval()
+        print(f"eval run {result.get('id')} finished: hit {result['retrieval_hit_rate']:.2f}", flush=True)
     except Exception as exc:
-        raise HTTPException(status_code=503, detail={"error": "eval_failed", "message": str(exc)}) from exc
-    result["started_at"] = result["started_at"].isoformat()
-    result["finished_at"] = result["finished_at"].isoformat()
-    return {"run": result}
+        with _EVAL_LOCK:
+            _EVAL_STATE["error"] = f"{type(exc).__name__}: {exc}"
+        print(f"eval run failed: {type(exc).__name__}: {exc}", flush=True)
+    finally:
+        with _EVAL_LOCK:
+            _EVAL_STATE["running"] = False
+
+
+@app.post("/eval/run")
+def eval_run() -> dict:
+    """Start an eval run and return at once; the proxy in front of this service
+    times out long before ten model calls finish, so the work happens in a thread
+    and the dashboard polls /eval/latest for the result."""
+    with _EVAL_LOCK:
+        if _EVAL_STATE["running"]:
+            raise HTTPException(
+                status_code=409,
+                detail={"error": "eval_already_running", "message": "An eval run is already in progress."},
+            )
+        _EVAL_STATE.update({"running": True, "started_at": datetime.now(timezone.utc).isoformat(), "error": None})
+    threading.Thread(target=_run_eval_in_background, daemon=True).start()
+    return {"started": True, "started_at": _EVAL_STATE["started_at"]}
 
 
 @app.get("/eval/latest")
 def eval_latest() -> dict:
+    state = {"running": _EVAL_STATE["running"], "started_at": _EVAL_STATE["started_at"], "error": _EVAL_STATE["error"]}
     with db.connection() as conn:
         row = conn.execute(
             "select id, started_at, finished_at, retrieval_hit_rate, answer_correctness,"
@@ -419,8 +443,9 @@ def eval_latest() -> dict:
             " from rag_eval_runs order by id desc limit 1"
         ).fetchone()
     if not row:
-        return {"run": None}
+        return {"run": None, **state}
     return {
+        "state": state,
         "run": {
             "id": int(row[0]),
             "started_at": row[1].isoformat(),

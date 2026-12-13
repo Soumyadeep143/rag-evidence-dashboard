@@ -138,8 +138,22 @@ export default function App() {
     setEvalRunning(true)
     setEvalError(null)
     try {
-      const payload = await api.runEval()
-      setEvaluation(payload.run)
+      await api.runEval()
+      // The run happens in the background: poll until the stored run changes.
+      const startedWith = evaluation?.id ?? null
+      for (let attempt = 0; attempt < 40; attempt += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 3000))
+        const payload = await api.latestEval()
+        const running = payload.state?.running ?? payload.run?.running ?? false
+        if (payload.run && payload.run.id !== startedWith && !running) {
+          setEvaluation(payload.run)
+          break
+        }
+        if (!running && attempt > 2) {
+          setEvalError(payload.state?.error || 'The eval finished without storing a new run.')
+          break
+        }
+      }
     } catch (error) {
       setEvalError(error.message)
     } finally {

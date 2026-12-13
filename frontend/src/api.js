@@ -44,5 +44,5 @@ export const api = {
   ask: (question, retrieveOnly = false) =>
     request('/ask', { method: 'POST', body: { question, retrieve_only: retrieveOnly }, timeout: 90000 }),
   latestEval: () => request('/eval/latest'),
-  runEval: () => request('/eval/run', { method: 'POST', body: {}, timeout: 180000 }),
+  runEval: () => request('/eval/run', { method: 'POST', body: {}, timeout: 45000 }),
 }
