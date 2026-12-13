@@ -43,7 +43,7 @@ export const api = {
   corpus: () => request('/corpus'),
   config: () => request('/config'),
   collections: () => request('/collections'),
-  documents: () => request('/documents'),
+  documents: (limit = 40) => request(`/documents?limit=${limit}`),
   queries: () => request('/queries'),
   consistency: () => request('/maintenance/consistency'),
   embeddings: () => request('/maintenance/embeddings'),

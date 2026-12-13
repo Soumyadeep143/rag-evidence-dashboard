@@ -128,6 +128,10 @@ async def request_context(request: Request, call_next):
 
     response = await call_next(request)
     response.headers["x-request-id"] = request_id
+    response.headers["x-content-type-options"] = "nosniff"
+    response.headers["referrer-policy"] = "no-referrer"
+    response.headers["x-frame-options"] = "DENY"
+    response.headers["permissions-policy"] = "geolocation=(), camera=(), microphone=()"
     print(
         json.dumps(
             {
@@ -647,11 +651,22 @@ def create_collection(payload: CollectionRequest) -> dict:
 
 
 @app.get("/documents")
-def documents(collection: str | None = None) -> dict:
+def documents(collection: str | None = None, limit: int | None = None, offset: int = 0) -> dict:
+    """The corpus grows, so the listing pages. `total` is what the filter matched."""
     try:
-        return {"documents": corpus_mod.list_documents(collection)}
+        everything = corpus_mod.list_documents(collection)
     except Exception as exc:
         raise _database_error(exc) from exc
+    start = max(0, offset)
+    size = None if limit is None else max(1, min(limit, 200))
+    page = everything[start : start + size] if size is not None else everything[start:]
+    return {
+        "documents": page,
+        "total": len(everything),
+        "offset": start,
+        "limit": size,
+        "returned": len(page),
+    }
 
 
 @app.post("/documents")

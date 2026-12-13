@@ -247,3 +247,30 @@ def test_ask_is_not_subject_to_the_write_limit(client, monkeypatch):
     )
     for _ in range(3):
         assert client.post("/ask", json={"question": "how do I declare a body"}).status_code == 200
+
+
+def test_documents_are_paginated_and_report_the_total(client, monkeypatch):
+    rows = [{"id": index, "title": f"doc {index}"} for index in range(5)]
+    monkeypatch.setattr(main_module.corpus_mod, "list_documents", lambda collection=None: rows)
+    body = client.get("/documents?limit=2&offset=1").json()
+    assert body["total"] == 5
+    assert body["returned"] == 2
+    assert body["offset"] == 1
+    assert [document["id"] for document in body["documents"]] == [1, 2]
+
+
+def test_documents_listing_without_a_limit_returns_everything(client, monkeypatch):
+    rows = [{"id": index, "title": f"doc {index}"} for index in range(3)]
+    monkeypatch.setattr(main_module.corpus_mod, "list_documents", lambda collection=None: rows)
+    body = client.get("/documents").json()
+    assert body["returned"] == 3
+    assert body["limit"] is None
+
+
+def test_every_response_carries_the_security_headers(client):
+    response = client.get("/health")
+    assert response.headers["x-content-type-options"] == "nosniff"
+    assert response.headers["referrer-policy"] == "no-referrer"
+    assert response.headers["x-frame-options"] == "DENY"
+    assert "geolocation=()" in response.headers["permissions-policy"]
+    assert response.headers["x-request-id"]
