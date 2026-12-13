@@ -70,6 +70,25 @@ export default function CorpusPanel({ onChanged }) {
     }
   }
 
+  const reindex = async (document) => {
+    setBusy(true)
+    setMessage(null)
+    setError(null)
+    try {
+      const result = await api.reindex(document.id)
+      setMessage(
+        `Re-indexed document ${result.document_id}: ${result.chunks_before} chunks before, ${result.chunks_after} after, ` +
+        `${result.chunks_in_database} verified in the database, embedding ${result.embedding_version_after}.`
+      )
+      await load()
+      onChanged?.()
+    } catch (err) {
+      setError(err.message)
+    } finally {
+      setBusy(false)
+    }
+  }
+
   const check = async () => {
     setChecking(true)
     setError(null)
@@ -150,7 +169,8 @@ export default function CorpusPanel({ onChanged }) {
                   {document.failure_reason ? <span className="tiny no"> {document.failure_reason.slice(0, 60)}</span> : null}</td>
                 <td data-label="Chunks">{document.chunks}</td>
                 <td data-label="Hash" className="mono tiny faint">{(document.content_hash || '').slice(0, 10)}</td>
-                <td>
+                <td className="row-actions">
+                  <button type="button" className="btn btn-sm" onClick={() => reindex(document)} disabled={busy}>Re-index</button>
                   <button type="button" className="btn btn-sm" onClick={() => remove(document)} disabled={busy}>Delete</button>
                 </td>
               </tr>

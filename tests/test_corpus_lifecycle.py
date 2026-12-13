@@ -86,3 +86,25 @@ def test_document_listing_works_with_and_without_a_collection_filter(collection_
     filtered = corpus.list_documents(collection_name)
     assert [document["title"] for document in filtered] == ["Listing probe"]
     assert filtered[0]["status"] == "indexed"
+
+
+def test_reindex_rebuilds_the_chunks_and_reports_the_version(collection_name):
+    created = corpus.upload_document({"title": "Reindex probe", "text": DOC.replace("widget", "turbine"), "collection": collection_name})
+    document_id = created["document"]["id"]
+    result = corpus.reindex_document(document_id)
+    assert result["document_id"] == document_id
+    assert result["chunks_after"] >= 2
+    assert result["chunks_after"] == result["chunks_in_database"]
+    assert result["embedding_version_after"] == result["embedding_version_before"]
+    assert db.chunks_for_document(document_id) == result["chunks_after"]
+
+
+def test_reindex_refuses_a_document_without_stored_source(collection_name):
+    created = corpus.upload_document({"title": "No source probe", "text": DOC.replace("widget", "valve"), "collection": collection_name})
+    with db.connection() as conn:
+        conn.execute("update rag_documents set raw_text = null where id = %s", (created["document"]["id"],))
+        conn.commit()
+    with pytest.raises(corpus.CorpusError) as refused:
+        corpus.reindex_document(created["document"]["id"])
+    assert refused.value.code == "no_stored_source"
+    assert refused.value.status_code == 409

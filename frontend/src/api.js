@@ -41,6 +41,7 @@ export const api = {
   consistency: () => request('/maintenance/consistency'),
   upload: (payload) => request('/documents', { method: 'POST', body: payload, timeout: 120000 }),
   removeDocument: (id) => request(`/documents/${id}`, { method: 'DELETE', timeout: 60000 }),
+  reindex: (id) => request(`/documents/${id}/reindex`, { method: 'POST', body: {}, timeout: 120000 }),
   ask: (question, retrieveOnly = false) =>
     request('/ask', { method: 'POST', body: { question, retrieve_only: retrieveOnly }, timeout: 90000 }),
   latestEval: () => request('/eval/latest'),

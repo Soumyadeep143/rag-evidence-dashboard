@@ -33,6 +33,7 @@ create table if not exists rag_documents (
   content_hash text,
   byte_size int,
   failure_reason text,
+  raw_text text,
   embedding_version text not null default '{EMBED_VERSION}',
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
@@ -45,6 +46,7 @@ alter table rag_documents add column if not exists status text not null default 
 alter table rag_documents add column if not exists content_hash text;
 alter table rag_documents add column if not exists byte_size int;
 alter table rag_documents add column if not exists failure_reason text;
+alter table rag_documents add column if not exists raw_text text;
 alter table rag_documents add column if not exists embedding_version text not null default '{EMBED_VERSION}';
 alter table rag_documents add column if not exists created_at timestamptz not null default now();
 alter table rag_documents add column if not exists updated_at timestamptz not null default now();

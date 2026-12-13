@@ -173,8 +173,8 @@ def upload_document(payload: dict) -> dict:
             )
         row = conn.execute(
             "insert into rag_documents (collection_id, source_path, title, url, licence, commit_sha,"
-            " chunk_count, status, content_hash, byte_size, embedding_version)"
-            " values (%s, %s, %s, %s, %s, '', 0, 'processing', %s, %s, %s) returning id",
+            " chunk_count, status, content_hash, byte_size, raw_text, embedding_version)"
+            " values (%s, %s, %s, %s, %s, '', 0, 'processing', %s, %s, %s, %s) returning id",
             (
                 collection["id"],
                 source_path,
@@ -183,6 +183,7 @@ def upload_document(payload: dict) -> dict:
                 licence,
                 content_hash,
                 len(text.encode("utf-8")),
+                text,
                 EMBED_VERSION,
             ),
         ).fetchone()
@@ -238,6 +239,84 @@ def upload_document(payload: dict) -> dict:
             "status": "indexed",
             "content_hash": content_hash,
         }
+    }
+
+
+def reindex_document(document_id: int) -> dict:
+    """Re-chunk and re-embed a stored document, replacing its chunks atomically.
+
+    The source text is kept on the row for exactly this: a chunker change or an
+    embedding model change can be applied without re-uploading the document.
+    """
+    with db.connection() as conn:
+        row = conn.execute(
+            "select id, title, raw_text, embedding_version, chunk_count from rag_documents where id = %s",
+            (document_id,),
+        ).fetchone()
+        if not row:
+            raise CorpusError(f"Document {document_id} does not exist.", status_code=404, code="document_not_found")
+        if not row[2]:
+            raise CorpusError(
+                f"Document {document_id} has no stored source text, so it cannot be re-indexed."
+                " Documents ingested before source text was kept need a re-ingest instead.",
+                status_code=409,
+                code="no_stored_source",
+            )
+        title, raw_text, previous_version, previous_chunks = row[1], row[2], row[3], int(row[4])
+        conn.execute(
+            "update rag_documents set status = 'processing', failure_reason = null, updated_at = now() where id = %s",
+            (document_id,),
+        )
+        conn.commit()
+
+    try:
+        chunks = chunk_markdown(raw_text)
+        if not chunks:
+            raise CorpusError("The stored document produced no chunks.", code="nothing_to_index")
+        with db.connection() as conn:
+            conn.execute("delete from rag_chunks where document_id = %s", (document_id,))
+            for start in range(0, len(chunks), 64):
+                batch = chunks[start : start + 64]
+                vectors = embed_documents([chunk.text for chunk in batch])
+                with conn.cursor() as cursor:
+                    cursor.executemany(
+                        "insert into rag_chunks (document_id, ord, heading_path, text, char_start, char_end, embedding)"
+                        " values (%s, %s, %s, %s, %s, %s, %s)",
+                        [
+                            (document_id, chunk.ord, chunk.heading_path, chunk.text, chunk.char_start, chunk.char_end, vector)
+                            for chunk, vector in zip(batch, vectors)
+                        ],
+                    )
+            conn.execute(
+                "update rag_documents set status = 'indexed', chunk_count = %s, embedding_version = %s,"
+                " updated_at = now() where id = %s",
+                (len(chunks), EMBED_VERSION, document_id),
+            )
+            conn.commit()
+            actual = int(
+                conn.execute("select count(*) from rag_chunks where document_id = %s", (document_id,)).fetchone()[0]
+            )
+    except CorpusError:
+        raise
+    except Exception as exc:
+        with db.connection() as conn:
+            conn.execute(
+                "update rag_documents set status = 'failed', failure_reason = %s, updated_at = now() where id = %s",
+                (f"reindex {type(exc).__name__}: {exc}"[:500], document_id),
+            )
+            conn.commit()
+        raise CorpusError(
+            f"Re-indexing failed for document {document_id}: {exc}", status_code=422, code="reindex_failed"
+        ) from exc
+
+    return {
+        "document_id": document_id,
+        "title": title,
+        "chunks_before": previous_chunks,
+        "chunks_after": len(chunks),
+        "chunks_in_database": actual,
+        "embedding_version_before": previous_version,
+        "embedding_version_after": EMBED_VERSION,
     }
 
 
