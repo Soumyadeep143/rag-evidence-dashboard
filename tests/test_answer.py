@@ -6,6 +6,10 @@ def test_citations_are_deduplicated_and_bounded():
     assert answer.parse_citations("Out of range [7].", 3) == []
 
 
+def test_citation_lists_and_fullwidth_brackets_are_read():
+    assert answer.parse_citations("First [1, 2]. Second \u30103\u3011.", 4) == [1, 2, 3]
+
+
 def test_prompt_numbers_every_passage():
     passages = [
         {"document": "Doc A", "heading_path": "A > one", "text": "alpha"},

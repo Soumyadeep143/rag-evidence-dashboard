@@ -15,14 +15,17 @@ from .config import ANSWER_MODEL, GROQ_API_KEY, GROQ_BASE
 
 SYSTEM = (
     "You answer questions using only the numbered passages provided. "
-    "Cite the passage number in square brackets immediately after every claim, "
-    "for example [1] or [2][3]. Never use outside knowledge. "
+    "Never use outside knowledge. "
+    "Write 2 to 4 sentences of plain prose, no headings and no bullet lists. "
+    "Every sentence must end with the square-bracket number of the passage it came "
+    "from, for example: Cleanup runs after the response is sent [1][2]. "
+    "A sentence without a passage number is not allowed. "
     "If the passages do not answer the question, reply exactly: "
-    "INSUFFICIENT_EVIDENCE and nothing else. "
-    "Keep the answer under 120 words, plain prose, no headings, no bullet lists."
+    "INSUFFICIENT_EVIDENCE and nothing else."
 )
 
-CITATION = re.compile(r"\[(\d{1,2})\]")
+CITATION = re.compile(r"\[(\d{1,2}(?:\s*,\s*\d{1,2})*)\]")
+FULLWIDTH = re.compile(r"\u3010(\d{1,2}(?:\s*,\s*\d{1,2})*)\u3011")
 
 
 def build_user_prompt(question: str, passages: list[dict]) -> str:
@@ -31,15 +34,23 @@ def build_user_prompt(question: str, passages: list[dict]) -> str:
         heading = passage.get("heading_path") or passage.get("document", "")
         blocks.append(f"[{index}] {passage['document']} — {heading}\n{passage['text'].strip()}")
     joined = "\n\n".join(blocks)
-    return f"Passages:\n\n{joined}\n\nQuestion: {question}"
+    return (
+        f"Passages:\n\n{joined}\n\n"
+        f"Question: {question}\n\n"
+        "Answer in 2-4 sentences, every sentence ending with its passage number "
+        "in square brackets."
+    )
 
 
 def parse_citations(answer: str, passage_count: int) -> list[int]:
+    """Collect passage numbers from [1], [1, 2] and full-width bracket forms."""
     seen: list[int] = []
-    for match in CITATION.finditer(answer):
-        number = int(match.group(1))
-        if 1 <= number <= passage_count and number not in seen:
-            seen.append(number)
+    for pattern in (CITATION, FULLWIDTH):
+        for match in pattern.finditer(answer):
+            for piece in match.group(1).split(","):
+                number = int(piece.strip())
+                if 1 <= number <= passage_count and number not in seen:
+                    seen.append(number)
     return seen
 
 
