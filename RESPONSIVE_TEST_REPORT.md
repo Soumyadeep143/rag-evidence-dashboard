@@ -45,3 +45,30 @@ scrollWidth and innerWidth is the vertical scrollbar, not content overflow.
 - Each state (empty, error, degraded) was not screenshotted at all twelve sizes. The
   normal case was measured at all twelve; the states are covered by backend tests
   and one local capture.
+
+## Second pass (2026-12-14): scripted interaction and overflow sweep
+
+Playwright (Chromium headless) against the local build and a local API on a real
+Postgres with two collections. Not a screenshot-only pass: it fills the form,
+clicks through the new panels, and reads the DOM.
+
+| Viewport | `document.scrollWidth` | `window.innerWidth` | Elements past the right edge | Console errors |
+| --- | --- | --- | --- | --- |
+| 320 × 568 | 320 | 320 | 0 | 0 |
+| 390 × 844 | 390 | 390 | 0 | 0 |
+| 768 × 1024 | 768 | 768 | 0 | 0 |
+| 1440 × 900 | 1440 | 1440 | 0 | 0 |
+
+Interactions asserted in the same run:
+
+- the scope picker renders one chip per collection plus "Every collection", and
+  selecting a collection scopes the search (`scoped to fastapi-docs` pill, 6 passages)
+- "Compare configurations" renders three columns (strict, baseline, loose) with a
+  kept count and a would-answer pill each
+- saving the current question as a test query and running it returns a stored run
+  summary (best 0.825, 6 passages kept)
+- adding an evaluation case succeeds and the case appears in the table
+- the corpus panel exposes a file input for markdown and text
+
+The comparison card stacks to one column below 600px and the tables become labelled
+cards, both from the existing breakpoint rules; no new fixed widths were introduced.

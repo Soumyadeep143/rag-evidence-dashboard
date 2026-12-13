@@ -81,18 +81,31 @@ python evals/run_eval.py
 
 | Method | Path | What it does |
 | --- | --- | --- |
-| GET | `/health` | corpus size, models, threshold, whether an answer model is configured |
+| GET | `/health` | corpus size, models, threshold, database state, serving commit, uptime; never a raw driver error |
+| GET | `/config` | threshold, top k, embedding model and version, chunking, answer model, comparison presets, serving commit |
 | GET | `/corpus` | ingested documents with source paths and chunk counts |
-| POST | `/ask` | `{question}` -> answer, citations, passages with scores and provenance |
+| POST | `/ask` | `{question}` -> answer, citations, passages with scores and provenance; accepts `retrieve_only`, `top_k`, `threshold`, `collections`, `document_id`, `heading`, `source_path` |
+| POST | `/compare` | one question against several retrieval configurations side by side, no answer model |
 | POST | `/eval/run` | execute the labelled eval now and store the result |
 | GET | `/eval/latest` | the most recent stored eval run |
 | GET | `/config` | threshold, top k, embedding model and version, chunking, answer model |
 | GET | `/collections` | collections with document, indexed and chunk counts |
 | POST | `/collections` | create a collection |
 | GET | `/documents` | documents with status, chunk count, content hash |
-| POST | `/documents` | upload markdown or text; chunks, embeds and indexes it |
+| GET | `/documents/{id}` | one document with its metadata and the first chunks' heading paths and character offsets |
+| POST | `/documents` | upload markdown or text as JSON; chunks, embeds and indexes it |
+| POST | `/documents/upload` | upload a `.md`, `.markdown` or `.txt` file (multipart, UTF-8, 1.5 MB limit) |
 | DELETE | `/documents/{id}` | delete a document and report the chunk rows removed |
 | GET | `/maintenance/consistency` | missing chunks, count mismatches, stale embedding versions, failed documents, orphan chunks |
+| GET | `/maintenance/embeddings` | which embedding versions are in the index, and which documents are stale |
+| POST | `/maintenance/reindex-stale` | re-embed documents whose embedding version is not current, one result per document |
+| GET | `/saved-queries` | saved test queries with their scope and configuration |
+| POST | `/saved-queries` | save a question, its collections and its `top_k`/threshold |
+| POST | `/saved-queries/{id}/run` | re-run a saved query with the configuration it was saved under |
+| GET | `/eval/cases` | the evaluation dataset |
+| POST | `/eval/cases` | add a case: expected source, required facts, or must-refuse |
+| GET | `/eval/runs` | stored eval runs |
+| GET | `/eval/runs/{id}/export?format=json\|csv` | download a stored run |
 | GET | `/queries` | the query log: trace id, question, operation, status, score |
 
 `POST /ask` also takes `retrieve_only: true`, which returns the retrieved passages

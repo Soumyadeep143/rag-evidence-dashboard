@@ -1,56 +1,100 @@
 # Test report
 
-Run on 2026-12-13 in this repository, at commit d15745e.
+Last run: 2026-12-14, repository at `356f034`, on a machine with a real Postgres 16
+and pgvector (a scratch cluster, not a mock).
 
-## Command and real output
+## Commands and real output
 
 ```
-$ python -m pytest tests -q
-19 passed in 50.74s
+$ DATABASE_URL=postgresql://… python -m pytest tests -q
+36 passed in 2.36s
+
+$ python -m pytest tests -q          # no DATABASE_URL: the database tests skip
+22 passed, 14 skipped in 0.71s
+
+$ python -m ruff check app tests evals ingest
+All checks passed!
 ```
 
-Nineteen tests in two groups.
+36 tests in five files:
 
-**Unit tests (16, no database needed).** Chunking heading paths, character offsets,
-window sizing, short-section folding, title fallback; citation parsing including
-bracketed lists and full-width brackets; the no-key answer path; and the API
-contract through FastAPI's TestClient: a below-threshold question returns
-`no_evidence` *and does not call the answer model*, an above-threshold question
-returns passages with provenance, an answer-model outage keeps the passages and
-does not leak the provider status, a repeated question is served from cache, and an
-embedding failure is a 503.
+| File | Tests | What it covers |
+| --- | --- | --- |
+| `tests/test_api.py` | 13 | API contract through FastAPI's TestClient with the database and embedder stubbed |
+| `tests/test_corpus_lifecycle.py` | 12 | the real database: upload, duplicate, delete, reindex, scoping, saved queries, eval dataset, embedding versions |
+| `tests/test_bootstrap.py` | 2 | creating a database the app has never used, and re-running the schema step |
+| `tests/test_chunking.py` | 5 | heading paths, character offsets, windowing, short-section folding, title fallback |
+| `tests/test_answer.py` | 4 | citation parsing, prompt numbering, the no-key path |
 
-**Lifecycle tests (3, against the real Postgres/pgvector database).** An upload is
-indexed with the reported chunk count verified in the database; identical text is
-refused with 409 `duplicate_document`; a delete reports `chunks_removed` equal to
-the chunk count and leaves zero rows; the consistency check reports no
-`indexed_without_chunks` or `chunk_count_mismatch`; a short document is rejected;
-and document listing works with and without a collection filter (a regression test
-for an untyped-NULL defect that shipped in 4572517 and was fixed in d15745e).
+The database tests skip when `DATABASE_URL` is unset, so a machine without a
+database reports 22 passed and 14 skipped rather than a false green.
 
-These skip when `DATABASE_URL` is unset, so a machine without the database sees 16
-passed and 3 skipped rather than a false green.
+## Baseline before this pass
 
-## Live verification by hand on the deployed API
+At `36956f8` the suite was 21 tests: 15 passed and 6 skipped with no database, and
+21 passed once a database was supplied. Standing the database up is what exposed
+the defects below; every one of them was invisible to the stubbed tests.
 
-| Step | Result |
+| Defect found | How it surfaced | Classification |
+| --- | --- | --- |
+| A virgin database could not be initialised: `register_vector()` ran before `create extension vector`, so `init_schema()` raised `vector type not found` | created an empty cluster and called `db.init_schema()` | existing defect, P0 |
+| The same document could not be indexed into two collections: `source_path` was unique across the whole corpus, and the 409 blamed a path the caller never chose | two lifecycle tests collided on a hash-derived path | existing defect |
+| `/health` returned the raw database exception to any visitor | reading the handler | existing defect, security |
+| `POST /compare` did not return `best_similarity` at the response root | the browser test threw `Cannot read properties of undefined` | new code, caught by the Playwright pass |
+
+## Tests added in this pass
+
+- **Bootstrap (2).** Creates a scratch database, runs `init_schema()` on it, and
+  asserts the `vector` extension, the five tables and a 384-dimension embedding
+  column exist; then runs the schema step again to prove it is idempotent.
+- **Health (1).** The database raises an `OperationalError` carrying a host, an IP
+  and a password-authentication message; the test asserts the response is
+  `degraded` and that none of those strings appear anywhere in it.
+- **Scope (2).** `POST /ask` passes `collections`, `document_id` and `heading` into
+  retrieval, and passes `None` when no scope is given.
+- **Comparison (2).** Three configurations applied to one ranked list produce 1, 3
+  and 4 passages, and a configuration whose threshold nothing clears reports
+  `would_answer: false` with the dropped hit and its score.
+- **Rate limiting (2).** A burst of writes returns 429 with a `retry-after` header,
+  and `POST /ask` keeps working after the write budget is spent.
+- **Collection scoping against the real database (1).** Two collections hold the
+  same runbook; a scoped search returns only the named collection's chunks, an
+  unscoped search returns both, a document filter returns only that document, and a
+  heading filter returns only matching heading paths.
+- **File upload (1).** A markdown file is accepted; a `.pdf` and a non-UTF-8 file
+  are refused with `unsupported_file_type` and `not_utf8`.
+- **Document detail (1).** Chunk provenance: every chunk has a heading path, a
+  character range and a preview.
+- **Saved queries (1).** Create, list, fetch, delete, and a rejected threshold.
+- **Evaluation dataset (1).** Create, duplicate refused with 409, a case with no
+  expectation refused, delete, and seeding is idempotent.
+- **Embedding versions (1).** A document forced to an old version appears as stale
+  and `reindex_stale` brings it back with zero stale left.
+
+## Live verification on the public URL
+
+Against `https://rag-evidence-api.onrender.com` at commit `3a62c8a`:
+
+| Call | Result |
 | --- | --- |
-| Upload a new runbook | 200, document 157, `upload/eeb294538bb8.md`, 3 chunks, status `indexed` |
-| Upload the identical text again | 409 `duplicate_document`, naming document 157 |
-| Ask a question only that document answers | 200 `answered`, top source `upload/eeb294538bb8.md`, similarity 0.9025, trace `3e9e44ce2319` |
-| Same question with `retrieve_only` | 200 `retrieved`, `answer: null`, 3 passages, no model call |
-| Delete document 157 | `chunks_removed: 3`, `chunks_remaining: 0`, `document_rows_remaining: 0` |
-| Ask again | 200 `no_evidence`, best similarity 0.5852, nothing above the 0.65 threshold |
-| `GET /queries` | three entries logged with trace ids, operations and scores |
+| `GET /health` | `status: ok`, 159 documents, 2,622 chunks, `database: ok`, `commit: 3a62c8ad77c0`, uptime reported, no error text |
+| `GET /config` | service block with the same commit, three comparison presets (0.75/0.65/0.55) |
+| `GET /maintenance/embeddings` | one version `bge-small-en-v1.5/onnx/1`, 159 documents, 2,622 chunks, 0 stale |
+| `GET /eval/cases` | the 10 seeded cases, read from the database |
+| `POST /ask` `{retrieve_only, collections:["fastapi-docs"], top_k:3}` | `status: retrieved`, filters echoed, three passages at 0.8252 / 0.8176 / 0.8028, trace `6d9854155801` |
+| `POST /compare` | `operation: retrieval_comparison`, three configurations scored against one ranked list |
+
+The frontend changes are **not** in this list: the Vercel deployment for this
+commit did not happen, so the live site still serves the previous bundle. See
+`DEPLOYMENT_REPORT.md`.
 
 ## What these tests do not prove
 
-- No frontend test suite. The UI is covered by the viewport pass in
-  RESPONSIVE_TEST_REPORT.md and by hand, not by assertions.
-- No load test. Timings are per request: embed 6-300 ms, search ~1.9 s on a cold
-  free instance, answer ~1.3 s.
-- Answer quality is measured by the eval panel, not by pytest. The last stored run
-  predates the citation and rate-limit changes, so it is stale and not quoted here.
+- Answer quality. That is measured by the eval run, not by pytest.
+- The frontend has no unit test suite. It is covered by a scripted Playwright pass
+  against a local API (interactions and overflow, four viewports) and by hand, not
+  by assertions in CI.
+- Load and latency. Timings are per request.
 - The consistency check reports only what it looks for: missing chunks, count
-  mismatches, stale embedding versions, failed documents, orphan chunks. It is not a
-  general integrity proof.
+  mismatches, stale embedding versions, failed documents and orphan chunks. It is
+  not a general integrity proof.

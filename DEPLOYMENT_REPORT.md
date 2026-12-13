@@ -1,65 +1,94 @@
 # Deployment report
 
-Live URLs on 2026-12-13:
+Live URLs:
 
-- Frontend: https://rag-evidence.vercel.app
-- API: https://rag-evidence-api.onrender.com (interactive docs at `/docs`)
+- Frontend: <https://rag-evidence.vercel.app>
+- API: <https://rag-evidence-api.onrender.com> (interactive docs at `/docs`)
 
-## What is deployed, and from which commit
+## What is live right now, and from which commit
 
-| Piece | Where | Build |
+Checked by calling the deployments, not by reading a build log.
+
+| Piece | State at 2026-12-14 01:04 UTC | Evidence |
 | --- | --- | --- |
-| Frontend | Vercel project `rag-evidence`, root `frontend`, git-linked to `Soumyadeep143/rag-evidence-dashboard` | production from 4572517 (no frontend change in d15745e) |
-| API | Render web service `rag-evidence-api`, Singapore, free plan, `PYTHON_VERSION=3.11.9` | live on d15745e |
-| Database | Supabase Postgres with pgvector, session pooler | schema created at startup, idempotent |
-| Corpus | FastAPI documentation at commit a11076c7 (MIT) | 159 documents, 2622 chunks |
+| API (Render) | live on `3a62c8a` | `GET /health` returns `commit: 3a62c8ad77c0`, `database: ok`, 159 documents / 2,622 chunks |
+| Frontend (Vercel) | **not** on this commit: serving the pre-change bundle `assets/index-CbMg6rvH.js` | the HTML's own cache age showed the last deployment was ~20 minutes old while two pushes had happened since |
+| Database | Supabase Postgres with pgvector, schema applied at startup, idempotent | `/maintenance/consistency` → `ok: true`, 0 issues |
 
-Both deploys are push-triggered. The two manual Render deploys in the first hour
-were while diagnosing an initial build failure: the service defaulted to a Python
-version with no onnxruntime wheel.
+Two commits were pushed to `main` in this pass, both by plain `git push` (no Vercel
+CLI and no Vercel API call was used at any point):
+
+1. `3a62c8a` — bootstrap, collection scoping, embedding versions, sanitised health,
+   request ids, write rate limit, file upload, saved queries, eval dataset, export.
+   **Render deployed it.** Vercel did not.
+2. `356f034` — `best_similarity` at the root of the comparison response. Pushed at
+   01:03 UTC. Render's build had not landed at the time of writing; Vercel had not
+   produced a deployment.
+
+So the same push deployed on Render and produced nothing on Vercel. That rules out
+the commit, the build and the account's deployment quota as explanations, and
+points at this project's Vercel git link or the GitHub App's per-repository grant.
+That check needs a GitHub or Vercel session and is open.
+
+## What this means for the frontend work
+
+The new interface exists, builds, and is verified locally against a real API:
+
+- `npm run build` → `dist/assets/index-CztT8wfh.js` 259.8 kB (78.3 kB gzip), CSS 10.8 kB
+- Playwright against a local API on a real Postgres: scope picker, scoped
+  retrieval, three-column comparison, saved query save/run, eval case add, file
+  upload control present, no console errors, no horizontal overflow at 320, 390,
+  768 and 1440
+- Screenshots: `desktop-1440.png`, `viewport-320/390/768/1440.png`
+
+None of that is reachable on the public URL yet. It becomes reachable when the
+Vercel project deploys `356f034` or any later commit.
 
 ## Environment variables
+
+No new variable is required for this pass. `python-multipart` was added to
+`requirements.txt` for the file upload endpoint; it is a dependency, not a secret.
 
 | Name | Where | Purpose |
 | --- | --- | --- |
 | `DATABASE_URL` | Render only | Supabase pooler URL, never in the repo |
 | `GROQ_API_KEY` | Render only | answer model, never in the repo, never printed |
 | `PYTHON_VERSION` | Render | 3.11.9 |
-| `RELEVANCE_THRESHOLD` | optional | default 0.65, measured (see README) |
-| `TOP_K`, `ANSWER_MODEL`, `EMBED_MODEL`, `EMBED_VERSION`, `UPLOAD_MAX_CHARS` | optional | defaults in `app/config.py` |
+| `RELEVANCE_THRESHOLD`, `TOP_K`, `ANSWER_MODEL`, `EMBED_MODEL`, `EMBED_VERSION`, `UPLOAD_MAX_CHARS`, `UPLOAD_MAX_BYTES`, `WRITE_RATE_LIMIT` | optional | defaults in `app/config.py` |
 
-The frontend holds no secrets. It calls `/api/*` on its own origin and
-`frontend/vercel.json` rewrites that to the API, so the API needs no CORS middleware.
+## Health, identity and recovery
 
-## Health and recovery
-
-- `GET /health` returns status, corpus counts, embedding model and version,
-  threshold, and whether an answer model is configured. It reports `degraded` with
-  the error string when the database is unreachable.
-- A free Render instance spins down when idle; the first request then pays a cold
-  start plus the embedding model load, 20-30 seconds. The UI shows a wake-up timeout
-  message rather than hanging.
-- Redeploy safety: the schema step is idempotent and pre-existing documents are
-  adopted into the default collection at startup instead of being orphaned.
+- `GET /health` reports status, corpus counts, models, threshold, database state,
+  the serving commit (`RENDER_GIT_COMMIT` / `VERCEL_GIT_COMMIT_SHA` / `GIT_COMMIT`),
+  the process start time and uptime. A deployment can be checked against the commit
+  it claims to serve; the endpoint that used to leak driver errors is now the one
+  that proves the deployment.
+- `GET /config` carries the same commit in its `service` block, plus the write rate
+  limit and the upload limit actually in force.
+- A free Render instance spins down when idle; the first request pays a cold start
+  plus the embedding model load, 20-30 seconds.
+- Restore and bring-your-own-database: `init_schema()` now runs on a raw connection,
+  so a database that has never had the `vector` extension is initialised by the app.
+  A test creates a scratch database and proves it.
 - Recovery from a bad deploy: every deploy is a commit, so revert plus push restores
-  the previous build. The schema only ever adds columns.
+  the previous build. The schema only ever adds columns and indexes.
 
 ## Verified after deploy, on the live URL
 
-- `GET /health` -> `status: ok`, 159 documents, 2622 chunks, embedding version
-  `bge-small-en-v1.5/onnx/1`.
-- `GET /config` -> threshold 0.65, top_k 6, chunking target 900 / overlap 120.
-- `GET /collections` -> `fastapi-docs`, 159/159 indexed, 2622 chunks.
-- `GET /maintenance/consistency` -> `ok: true`, 0 issues.
-- `GET /api/documents` through the Vercel proxy -> 159 documents.
-- The upload / duplicate / ask / retrieve-only / delete / ask-again sequence in
-  TEST_REPORT.md, run against the deployed API.
+- `GET /health` → `status: ok`, 159 documents, 2,622 chunks, `database: ok`,
+  `commit: 3a62c8ad77c0`, no error text
+- `GET /config` → service block and comparison presets
+- `GET /maintenance/embeddings` → 1 version, 159 documents, 2,622 chunks, 0 stale
+- `GET /eval/cases` → 10 cases from the database
+- `POST /ask` with `retrieve_only` and `collections: ["fastapi-docs"]` → `retrieved`,
+  three passages at 0.8252 / 0.8176 / 0.8028, trace `6d9854155801`
+- `POST /compare` → `retrieval_comparison` over one ranked list
 
 ## Known limits
 
 - One free Render instance, one uvicorn worker. Answer-model calls are serialised
-  behind a lock, so concurrent visitors queue rather than fail.
-- Uploaded documents live in Postgres and survive redeploys; the FastAPI corpus is a
-  snapshot at one commit and does not update itself.
+  behind a lock; the answer cache is per process.
+- Write rate limiting is in-process, per instance, per client address. It is a
+  guard against a runaway script, not a distributed quota.
 - No custom domain, no alerting, no uptime monitor. `/health` exists for one to be
   pointed at.

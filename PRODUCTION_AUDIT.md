@@ -93,3 +93,24 @@ the deployed eval run, not by pytest. No frontend test suite exists yet.
 Dense-only retrieval, heading-boundary chunking, a single-model cosine threshold,
 citation existence checked but not entailment, and a corpus snapshot at one commit.
 These are printed in the app's own "Limits, stated plainly" section, not hidden.
+
+## Second pass (2026-12-14): what changed and why
+
+Audited at `36956f8` and re-checked at `3a62c8a`. The P0 lifecycle work from the
+first pass held up; these are the gaps that survived it.
+
+| Finding | Severity | Status |
+| --- | --- | --- |
+| A database the app has never used cannot be initialised: `register_vector()` runs before `create extension vector`, so `init_schema()` raises `vector type not found`. The README claimed the app creates its schema on first run. | P0 — bring-your-own-database and restore-from-backup are broken | FIXED: `init_schema` runs on a raw connection; a test creates a scratch database and asserts the extension, the tables and the column |
+| `/health` returns the raw database exception to any visitor, including hosts and driver internals | P0 — information disclosure | FIXED: the detail goes to the log with the request id, the visitor gets a plain statement; a test asserts no host, IP or driver text appears |
+| Retrieval ignores collections entirely, so a second collection can be ingested but never scoped: collections were labels, not boundaries | P0 — the isolation requirement the directive states for workspaces | FIXED: `/ask` and `/compare` scope by `collections`, `document_id`, `heading`, `source_path`; the query log records the scope |
+| The same document cannot exist in two collections: `source_path` is unique across the corpus and the 409 blames a path the caller never chose | P0 — blocks ingesting shared documentation into a second collection | FIXED: the unique index is `(collection_id, source_path)`; the message names the collection |
+| Embedding versions are recorded per document but nothing reports the mix or acts on it | P0 — "embedding version management" | FIXED: `/maintenance/embeddings` and `/maintenance/reindex-stale`, with a test that forces a stale version and re-embeds it |
+| No request identity: a log line could not be tied to a response | P1 — PART 7 observability | FIXED: `x-request-id` on every response, one JSON log line per request, `/health` echoes the id |
+| A deployment could not be checked against the commit it serves | P1 — release verification | FIXED: `/health` and `/config` report the serving commit and uptime |
+| The corpus is public and writable with no limit on how fast | P1 — abuse of a public write surface | FIXED: per-client write rate limit (30/min, `WRITE_RATE_LIMIT=0` disables), `/ask` exempt; tested |
+| No way to ingest a file, compare configurations, save a test query, manage the eval dataset, or export a run | P1 — the developer-tool surface the directive asks for | ADDED: file upload, `/compare`, saved queries, DB-backed eval dataset, JSON/CSV export, document detail |
+| Frontend has no automated test suite | P1 — PART 8 | PARTIAL: a scripted Playwright pass asserts interactions and overflow at four viewports; it is not wired into CI |
+| The Vercel project did not deploy either commit pushed in this pass while Render deployed both | P1 — release path | OPEN: needs a GitHub or Vercel session; the GitHub password in the vault is rejected by GitHub, so the check is with the user |
+
+Status vocabulary unchanged: PASS, FAIL, MISSING, BLOCKED, NOT APPLICABLE.
