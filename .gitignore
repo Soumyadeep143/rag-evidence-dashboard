@@ -6,3 +6,10 @@ node_modules/
 frontend/dist/
 frontend/.vercel/
 .pytest_cache/
+.vercel/
+.env.local
+.env.*.local
+*.env
+.vercel
+.env.*
+!.env.example
