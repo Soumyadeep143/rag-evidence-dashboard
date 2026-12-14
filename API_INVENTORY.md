@@ -50,3 +50,29 @@ Postgres where the deployment did not carry the change yet.
 | Run export | `GET /eval/runs`, `GET /eval/runs/{id}/export?format=json\|csv` | `app/main.py:export_eval_run` | download links in the dataset card | 404 for an unknown run | JSON keeps structure, CSV one row per case | covered by the API test for the runs list; export path exercised locally |
 | Request identity | every response | middleware sets `x-request-id`, logs one JSON line per request, `/health` echoes it | trace pill, recent-searches table | 32-char cap | 429 path logs the same shape | live: `/health` returns `request_id`; the server log shows the matching line |
 | Write rate limit | mutating methods | `app/main.py:request_context` | none (transparent) | 30/min per client, `WRITE_RATE_LIMIT=0` disables | 429 with `retry-after` | test: burst hits 429; `/ask` unaffected |
+
+## Third pass (2026-12-14): who may write, and what a read returns
+
+Every mutating route now decides its scope before it acts. The rules, as the code enforces
+them and as the live service answers:
+
+| Route | Anonymous caller | With a session (`X-Session-Id`) | With the admin token (`X-Write-Token`) |
+| --- | --- | --- | --- |
+| `POST /documents`, `POST /documents/upload` | 400 `session_required` | 202, document lands in `sandbox-<session>` | 202, may target a shared collection |
+| `DELETE /documents/{id}`, `POST /documents/{id}/reindex` | 400 `session_required` | only documents in that session's sandbox, else 403 `shared_corpus_read_only` | any document |
+| `POST /collections` | 400 `session_required` | 403 `shared_corpus_read_only` | creates a shared collection |
+| `POST /eval/run`, `POST /maintenance/reindex-stale` | 403 `admin_not_configured` when no token is set, else 401/403 | same | runs |
+| `GET /queries`, `GET /saved-queries` | 0 rows | that session's rows only | — |
+| `GET /eval/cases` | the published dataset | published dataset plus that session's own cases | — |
+| `GET /documents`, `GET /corpus`, `GET /collections` | shared corpus | shared corpus plus that session's own sandbox | — |
+| `GET /documents/{id}` | shared documents | shared, plus own sandbox documents; another session's sandbox document is 404 | — |
+
+`/health` reports the state from outside: `writes` is `session-scoped` (or `gated` when a
+token is set), `documents` and `chunks` count the shared corpus only, and
+`sandbox_documents` counts visitor sandboxes separately.
+
+Verified on the live service at `0e35165`: no session → 400 `session_required`; naming
+`fastapi-docs` → 403 `shared_corpus_read_only`; own sandbox write → 202; another session
+reading that document → 404; `DELETE` of a shared document → 403; `GET /queries` with a
+never-used session → 0 rows.
+
