@@ -135,9 +135,10 @@ cd frontend && npm install && npm run dev      # proxies /api to localhost:8000
 ## Deploy notes
 
 - **API**: Render web service from this repo, build `pip install -r requirements.txt`,
-  start `uvicorn app.main:app --host 0.0.0.0 --port $PORT`, health check `/health`.
+  start `uvicorn app.main:app --host 0.0.0.0 --port $PORT`, health check `/health`
+  (it answers JSON, so a 200 here is a health answer and not a static file).
   Env: `DATABASE_URL` (Supabase pooler URL), `GROQ_API_KEY`, optional
-  `RELEVANCE_THRESHOLD` and `TOP_K`.
+  `RELEVANCE_THRESHOLD` and `TOP_K`, and `WRITE_TOKEN` for the admin path below.
 - The embedding model downloads on first use (~130 MB) and is cached in the
   container. On a free instance the first request after a cold start pays that
   download plus model load, roughly 20-30 seconds.
@@ -146,14 +147,37 @@ cd frontend && npm install && npm run dev      # proxies /api to localhost:8000
 - **Frontend**: Vercel, root `frontend`. `frontend/vercel.json` rewrites
   `/api/:path*` to the Render API, so the API needs no CORS middleware.
 
+## Who may write
+
+The corpus everyone asks against is shared, so writes are scoped by session rather than
+open. The dashboard generates a session id per browser and sends it as `X-Session-Id`;
+an upload lands in `sandbox-<session>`, deletes and reindexes only touch that same
+collection, and default retrieval leaves sandbox collections out, so one visitor's
+documents never reach another's answers. Naming a shared collection returns 403
+`shared_corpus_read_only`. `/health` reports `writes` as `session-scoped` (or `gated` when
+a token is set) so the state is visible from outside.
+
+Three capabilities need `WRITE_TOKEN` in `X-Write-Token`, and are off rather than open
+when it is unset: writing into a shared collection (the admin path for authorised
+ingestion), `POST /eval/run`, and `POST /maintenance/reindex-stale`. Without a token
+configured they answer 403 `admin_not_configured`.
+
+Reads are public: ask, compare, documents, corpus, collections, consistency, retrieval
+configuration. The query log, saved queries and eval cases are per session; the published
+eval dataset (rows with no session) is what a run evaluates, so a visitor cannot change
+the numbers the site publishes.
+
 ## Tests
 
 ```bash
 python -m pytest tests -q
 ```
 
-The database tests need `DATABASE_URL`; without it they skip rather than fail, so a
-machine with no database reports 23 passed and 14 skipped.
+83 tests. With a database and a built frontend they all run; the database tests skip
+without `DATABASE_URL` and the bundle scan skips without `frontend/dist`, so a bare
+machine reports 62 passed and 18 skipped rather than a false green. The scratch-database
+recipe, including the pgserver failure that reads like a product defect, is in
+`TEST_REPORT.md`.
 
 ### Frontend end-to-end check
 
@@ -177,8 +201,9 @@ provenance, and an embedding failure must surface as a 503.
 
 ## Limits
 
-- Dense retrieval only, no lexical search: an exact rare token can rank below a
-  paraphrase.
+- Hybrid retrieval (dense fused with lexical by reciprocal rank fusion) exists and is
+  opt-in: it has not been measured better than dense on this corpus, so dense stays the
+  default.
 - Chunks are cut on headings and paragraph boundaries; a fact split across a
   boundary can be retrieved half-visible.
 - Similarity is a cosine score from one embedding model. It is comparable inside

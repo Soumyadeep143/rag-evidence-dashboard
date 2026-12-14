@@ -7,28 +7,28 @@ Live URLs:
 
 ## What is live right now, and from which commit
 
-Checked by calling the deployments, not by reading a build log.
+Checked by calling the service and by behaviour that exists only in the newest commit,
+not by reading a build log and not by comparing a local build to a served file (that
+comparison is not reproducible: the same source can produce different bytes on a
+different build).
 
-| Piece | State at 2026-12-14 01:04 UTC | Evidence |
+| Piece | State at 2026-12-14 09:22 IST | Evidence |
 | --- | --- | --- |
-| API (Render) | live on `3a62c8a` | `GET /health` returns `commit: 3a62c8ad77c0`, `database: ok`, 159 documents / 2,622 chunks |
-| Frontend (Vercel) | **not** on this commit: serving the pre-change bundle `assets/index-CbMg6rvH.js` | the HTML's own cache age showed the last deployment was ~20 minutes old while two pushes had happened since |
-| Database | Supabase Postgres with pgvector, schema applied at startup, idempotent | `/maintenance/consistency` → `ok: true`, 0 issues |
+| API (Render) | live on `0e35165` | `GET /health` returns `commit: 0e35165`, `status: ok`, `database: ok`, 162 documents / 2,630 chunks, `writes: session-scoped` |
+| API behaviour | the session scoping is serving | `GET /queries` and `GET /saved-queries` with a session id that never existed return 0 rows; under `92b9bbe` the same call returned 1. `GET /eval/cases` returns the 50 published cases, which are shared by design |
+| Frontend (Vercel) | **not deployed**: still `assets/index-BG9ovvpq.js` | every push since has been refused with `Deployment rate limited — retry in 24 hours.`; the served bundle contains neither `own sandbox collection` nor `X-Session-Id`, and the local build contains both |
+| Database | Supabase Postgres with pgvector, schema applied at startup, idempotent | `/maintenance/consistency` reports no issues; the session columns are additive (`add column if not exists`) |
 
-Two commits were pushed to `main` in this pass, both by plain `git push` (no Vercel
-CLI and no Vercel API call was used at any point):
+The frontend gap is the account's `api-deployments-free-per-day` limit, not this project:
+refusals came back identical with `remaining: 0` and a reset that is just the refusal time
+plus 24 hours, and other projects on the same account were accepted minutes apart. No
+Vercel CLI or API call was used at any point; every deployment attempt was a plain
+`git push`.
 
-1. `3a62c8a` — bootstrap, collection scoping, embedding versions, sanitised health,
-   request ids, write rate limit, file upload, saved queries, eval dataset, export.
-   **Render deployed it.** Vercel did not.
-2. `356f034` — `best_similarity` at the root of the comparison response. Pushed at
-   01:03 UTC. Render's build had not landed at the time of writing; Vercel had not
-   produced a deployment.
-
-So the same push deployed on Render and produced nothing on Vercel. That rules out
-the commit, the build and the account's deployment quota as explanations, and
-points at this project's Vercel git link or the GitHub App's per-repository grant.
-That check needs a GitHub or Vercel session and is open.
+Because the frontend has not built, the deployed page still sends no session header and
+its upload path is refused with `session_required`. That is the safe direction — the
+shared corpus cannot be written — but it is a visible regression on the deployed page
+until a build lands.
 
 ## What this means for the frontend work
 
