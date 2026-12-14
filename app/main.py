@@ -1093,7 +1093,11 @@ def eval_latest() -> dict:
             "answers_unavailable": unavailable,
             "answer_coverage": answered_from_results,
             "answer_correctness_basis": (
-                "answered cases only" if answered_from_results is not None and answered_from_results < 0.999 else None
+                "answered cases only"
+                if answered_from_results is not None and answered_from_results < 0.999
+                else "coverage not recorded for this run"
+                if answered_from_results is None
+                else None
             ),
         }
     }

@@ -405,6 +405,13 @@ export default function App() {
                     {evaluation.answers_unavailable} were never answered, so this is not the
                     system's accuracy
                   </span>
+                ) : null}
+                {evaluation.answer_coverage == null ? (
+                  <span className="stat-note">
+                    unverified — this run predates coverage recording, so how many cases were
+                    actually answered is not known. Treat this figure as unreliable until the
+                    next run.
+                  </span>
                 ) : null}</div>
               <div className="stat"><span className="stat-label">Top-1 source</span>
                 <span className="stat-value">{evaluation.top1_accuracy == null ? '–' : `${(evaluation.top1_accuracy * 100).toFixed(1)}%`}</span></div>
