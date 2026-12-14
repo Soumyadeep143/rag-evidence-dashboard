@@ -505,3 +505,14 @@ def test_a_session_without_the_admin_token_still_cannot_touch_shared_documents(c
     monkeypatch.setattr(main_module.corpus_mod, "collection_name_for", lambda document_id: "fastapi-docs")
     response = client.delete("/documents/182", headers=SANDBOX_SESSION)
     assert response.status_code in (401, 403)
+
+
+def test_eval_latest_route_is_bound_to_the_endpoint_that_serves_it(client):
+    """A helper inserted between a decorator and its function silently becomes the route.
+
+    That happened: /eval/latest answered 422 asking for the helper's arguments, because the
+    decorator attached to the helper. Checking the binding catches it without a database.
+    """
+    routes = {route.path: route for route in main_module.app.routes if getattr(route, "path", None)}
+    assert "/eval/latest" in routes
+    assert routes["/eval/latest"].endpoint.__name__ == "eval_latest"

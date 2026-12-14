@@ -1029,7 +1029,6 @@ def eval_run(request: Request, mode: str | None = None) -> dict:
     return {"started": True, "started_at": _EVAL_STATE["started_at"]}
 
 
-@app.get("/eval/latest")
 def _answer_coverage(run_id: int, answered: int | None, unavailable: int | None, coverage: float | None):
     """How many cases actually got an answer.
 
@@ -1057,6 +1056,7 @@ def _answer_coverage(run_id: int, answered: int | None, unavailable: int | None,
     return got, missed, round(got / total, 4)
 
 
+@app.get("/eval/latest")
 def eval_latest() -> dict:
     state = {"running": _EVAL_STATE["running"], "started_at": _EVAL_STATE["started_at"], "error": _EVAL_STATE["error"]}
     with db.connection() as conn:
