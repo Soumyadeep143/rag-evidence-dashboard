@@ -138,7 +138,13 @@ def _sandbox_collection(request: Request) -> str:
 
 
 def _own_document(document_id: int, request: Request) -> None:
-    """Refuse a write against a document outside the caller's own sandbox."""
+    """Refuse a write against a document outside the caller's own sandbox.
+
+    The admin token is the exception: someone has to be able to correct the shared
+    corpus, and that is the one capability a token buys.
+    """
+    if _is_admin(request):
+        return
     owner = corpus_mod.collection_name_for(document_id)
     if owner is None:
         raise HTTPException(
@@ -156,6 +162,13 @@ def _own_document(document_id: int, request: Request) -> None:
                 ),
             },
         )
+
+
+def _is_admin(request: Request) -> bool:
+    """Whether this request carries the admin token, when one is configured."""
+    if not WRITE_TOKEN:
+        return False
+    return _same_secret((request.headers.get("x-write-token") or "").strip(), WRITE_TOKEN)
 
 
 def _require_admin(request: Request) -> None:
@@ -840,6 +853,8 @@ def collections(request: Request) -> dict:
 @app.post("/collections")
 def create_collection(payload: CollectionRequest, request: Request) -> dict:
     try:
+        if _is_admin(request):
+            return {"collection": corpus_mod.ensure_default_collection(payload.name)}
         sandbox = _sandbox_collection(request)
         raise HTTPException(
             status_code=403,
@@ -903,6 +918,12 @@ def upload_document(
     """
     try:
         body = payload.model_dump()
+        if _is_admin(request) and body.get("collection"):
+            corpus_mod.ensure_default_collection(body["collection"])
+            result = corpus_mod.upload_document(body, wait=wait)
+            if response is not None and not wait:
+                response.status_code = 202
+            return result
         sandbox = _sandbox_collection(request)
         if body.get("collection") and body["collection"] != sandbox:
             raise HTTPException(
@@ -1079,6 +1100,20 @@ async def upload_file(
     """Ingest a markdown or text file. Indexing runs in the background by default."""
     data = await file.read(UPLOAD_MAX_BYTES + 1)
     try:
+        if _is_admin(request) and collection:
+            corpus_mod.ensure_default_collection(collection)
+            result = corpus_mod.upload_file(
+                filename=file.filename or "",
+                data=data,
+                title=title,
+                collection=collection,
+                licence=licence,
+                url=url,
+                wait=wait,
+            )
+            if not wait:
+                response.status_code = 202
+            return result
         sandbox = _sandbox_collection(request)
         if collection and collection != sandbox:
             raise HTTPException(

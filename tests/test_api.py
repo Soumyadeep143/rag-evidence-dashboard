@@ -467,3 +467,41 @@ def test_a_new_eval_case_is_stored_against_the_callers_session(client, monkeypat
         json={"question": "a question of my own", "expected_source": "tutorial/body.md"},
     )
     assert seen["session_id"] == "testsession1234"
+
+
+def test_admin_token_can_write_into_the_shared_corpus(client, monkeypatch):
+    monkeypatch.setattr(main_module, "WRITE_TOKEN", "admin-secret")
+    monkeypatch.setattr(main_module.corpus_mod, "ensure_default_collection", lambda name=None: {"name": name})
+    seen = {}
+
+    def fake_upload(payload, wait=True):
+        seen.update(payload)
+        return {"document": {"id": 11, "collection": payload["collection"], "status": "processing"}}
+
+    monkeypatch.setattr(main_module.corpus_mod, "upload_document", fake_upload)
+    response = client.post(
+        "/documents",
+        headers={"x-session-id": "adminsession01", "x-write-token": "admin-secret"},
+        json={"title": "Authorised ingest", "text": "w" * 60, "collection": "starlette-docs"},
+    )
+    assert response.status_code == 202
+    assert seen["collection"] == "starlette-docs"
+
+
+def test_admin_token_can_delete_a_shared_document(client, monkeypatch):
+    monkeypatch.setattr(main_module, "WRITE_TOKEN", "admin-secret")
+    monkeypatch.setattr(main_module.corpus_mod, "collection_name_for", lambda document_id: "fastapi-docs")
+    monkeypatch.setattr(
+        main_module.corpus_mod, "delete_document", lambda document_id: {"deleted": True, "id": document_id}
+    )
+    response = client.delete(
+        "/documents/182", headers={"x-session-id": "adminsession01", "x-write-token": "admin-secret"}
+    )
+    assert response.status_code == 200
+
+
+def test_a_session_without_the_admin_token_still_cannot_touch_shared_documents(client, monkeypatch):
+    monkeypatch.setattr(main_module, "WRITE_TOKEN", "admin-secret")
+    monkeypatch.setattr(main_module.corpus_mod, "collection_name_for", lambda document_id: "fastapi-docs")
+    response = client.delete("/documents/182", headers=SANDBOX_SESSION)
+    assert response.status_code in (401, 403)
