@@ -148,6 +148,35 @@ def _own_document(document_id: int, request: Request) -> None:
         )
 
 
+def _require_admin(request: Request) -> None:
+    """Gate a destructive global action behind the admin token.
+
+    Unset means the capability is off, not open: the route stays visible and refuses
+    with a reason, so it is usable the moment a token is configured.
+    """
+    if not WRITE_TOKEN:
+        raise HTTPException(
+            status_code=403,
+            detail={
+                "error": "admin_not_configured",
+                "message": (
+                    "This action changes the published evidence for everyone, so it needs an "
+                    "admin token, and this deployment has none configured. Set WRITE_TOKEN on "
+                    "the service and send it in the X-Write-Token header."
+                ),
+            },
+        )
+    presented = (request.headers.get("x-write-token") or "").strip()
+    if not _same_secret(presented, WRITE_TOKEN):
+        raise HTTPException(
+            status_code=403,
+            detail={
+                "error": "admin_token_required",
+                "message": "This action changes the published evidence for everyone and requires the admin token.",
+            },
+        )
+
+
 def _same_secret(presented: str, expected: str) -> bool:
     return hmac.compare_digest(presented.encode(), expected.encode())
 
@@ -950,10 +979,11 @@ def _run_eval_in_background(mode: str | None = None) -> None:
 
 
 @app.post("/eval/run")
-def eval_run(mode: str | None = None) -> dict:
+def eval_run(request: Request, mode: str | None = None) -> dict:
     """Start an eval run and return at once; the proxy in front of this service
     times out long before ten model calls finish, so the work happens in a thread
     and the dashboard polls /eval/latest for the result."""
+    _require_admin(request)
     with _EVAL_LOCK:
         if _EVAL_STATE["running"]:
             raise HTTPException(
@@ -1271,7 +1301,8 @@ def embeddings() -> dict:
 
 
 @app.post("/maintenance/reindex-stale")
-def reindex_stale(limit: int = 25) -> dict:
+def reindex_stale(request: Request, limit: int = 25) -> dict:
+    _require_admin(request)
     try:
         return corpus_mod.reindex_stale(max(1, min(limit, 50)))
     except Exception as exc:

@@ -383,3 +383,27 @@ def test_detail_of_another_sandbox_document_is_not_found(client, monkeypatch):
     monkeypatch.setattr(main_module.corpus_mod, "get_document", lambda document_id: {"id": document_id})
     response = client.get("/documents/2", headers=SANDBOX_SESSION)
     assert response.status_code == 404
+
+
+def test_eval_run_is_refused_when_no_admin_token_is_configured(client, monkeypatch):
+    monkeypatch.setattr(main_module, "WRITE_TOKEN", "")
+    response = client.post("/eval/run")
+    assert response.status_code == 403
+    assert response.json()["detail"]["error"] == "admin_not_configured"
+
+
+def test_eval_run_is_refused_with_the_wrong_admin_token(client, monkeypatch):
+    monkeypatch.setattr(main_module, "WRITE_TOKEN", "secret-token")
+    response = client.post("/eval/run", headers={"x-write-token": "wrong"})
+    # The write middleware refuses a wrong token before the route is reached.
+    assert response.status_code in (401, 403)
+    assert response.json()["detail"]["error"] in ("write_token_required", "admin_token_required")
+
+
+def test_reindex_stale_is_refused_without_an_admin_token(client, monkeypatch):
+    monkeypatch.setattr(main_module, "WRITE_TOKEN", "")
+    called = {}
+    monkeypatch.setattr(main_module.corpus_mod, "reindex_stale", lambda limit=25: called.setdefault("ran", True))
+    response = client.post("/maintenance/reindex-stale")
+    assert response.status_code == 403
+    assert "ran" not in called
