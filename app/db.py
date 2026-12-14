@@ -43,12 +43,25 @@ def init_schema() -> None:
         conn.commit()
 
 
-def corpus_stats() -> dict:
+def corpus_stats(sandbox_prefix: str = "sandbox-") -> dict:
+    """The shared corpus, with visitor sandboxes counted separately.
+
+    A single total would answer "how big is the corpus" with a number that includes
+    documents only their author can retrieve, which is the kind of number that quietly
+    stops matching what the site serves.
+    """
     with connection() as conn:
         row = conn.execute(
-            "select (select count(*) from rag_documents), (select count(*) from rag_chunks)"
+            "select"
+            " (select count(*) from rag_documents d join rag_collections c on c.id = d.collection_id"
+            "   where c.name not like %(p)s),"
+            " (select count(*) from rag_chunks ch join rag_documents d on d.id = ch.document_id"
+            "   join rag_collections c on c.id = d.collection_id where c.name not like %(p)s),"
+            " (select count(*) from rag_documents d join rag_collections c on c.id = d.collection_id"
+            "   where c.name like %(p)s)",
+            {"p": f"{sandbox_prefix}%"},
         ).fetchone()
-    return {"documents": int(row[0]), "chunks": int(row[1])}
+    return {"documents": int(row[0]), "chunks": int(row[1]), "sandbox_documents": int(row[2])}
 
 
 def chunks_for_document(document_id: int) -> int:

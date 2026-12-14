@@ -352,3 +352,34 @@ def test_default_retrieval_scope_leaves_sandboxes_out(client, monkeypatch):
 
 def test_health_reports_the_write_surface(client):
     assert client.get("/health").json()["writes"] == "session-scoped"
+
+
+def test_health_counts_sandboxes_separately(client, monkeypatch):
+    monkeypatch.setattr(
+        main_module.db,
+        "corpus_stats",
+        lambda sandbox_prefix="sandbox-": {"documents": 159, "chunks": 2622, "sandbox_documents": 4},
+    )
+    body = client.get("/health").json()
+    assert (body["documents"], body["chunks"], body["sandbox_documents"]) == (159, 2622, 4)
+
+
+def test_listing_hides_other_peoples_sandboxes(client, monkeypatch):
+    rows = [
+        {"id": 1, "collection": "fastapi-docs", "title": "Shared"},
+        {"id": 2, "collection": "sandbox-someoneelse99", "title": "Theirs"},
+        {"id": 3, "collection": "sandbox-testsession1234", "title": "Mine"},
+    ]
+    monkeypatch.setattr(main_module.corpus_mod, "list_documents", lambda collection=None: list(rows))
+    body = client.get("/documents", headers=SANDBOX_SESSION).json()
+    assert [doc["title"] for doc in body["documents"]] == ["Shared", "Mine"]
+    assert body["total"] == 2
+
+
+def test_detail_of_another_sandbox_document_is_not_found(client, monkeypatch):
+    monkeypatch.setattr(
+        main_module.corpus_mod, "collection_name_for", lambda document_id: "sandbox-someoneelse99"
+    )
+    monkeypatch.setattr(main_module.corpus_mod, "get_document", lambda document_id: {"id": document_id})
+    response = client.get("/documents/2", headers=SANDBOX_SESSION)
+    assert response.status_code == 404

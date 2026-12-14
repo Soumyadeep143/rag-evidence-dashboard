@@ -682,6 +682,7 @@ def health(request: Request) -> dict:
         "licence": CORPUS_LICENCE,
         "documents": stats.get("documents"),
         "chunks": stats.get("chunks"),
+        "sandbox_documents": stats.get("sandbox_documents", 0),
         "embed_model": EMBED_MODEL,
         "embed_version": EMBED_VERSION,
         "answer_model": ANSWER_MODEL,
@@ -754,8 +755,13 @@ def retrieval_config() -> dict:
 
 @app.get("/corpus")
 def corpus() -> dict:
+    """The shared corpus. Sandbox documents belong to their author, not to this listing."""
     try:
-        documents = corpus_mod.list_documents()
+        documents = [
+            document
+            for document in corpus_mod.list_documents()
+            if not str(document.get("collection") or "").startswith(corpus_mod.SANDBOX_PREFIX)
+        ]
     except Exception as exc:
         raise _database_error(exc) from exc
     return {
@@ -777,9 +783,15 @@ def corpus() -> dict:
 
 
 @app.get("/collections")
-def collections() -> dict:
+def collections(request: Request) -> dict:
     try:
-        return {"collections": corpus_mod.list_collections()}
+        own = _sandbox_name((request.headers.get(SESSION_HEADER) or "").strip())
+        visible = [
+            item
+            for item in corpus_mod.list_collections()
+            if not str(item.get("name") or "").startswith(corpus_mod.SANDBOX_PREFIX) or item.get("name") == own
+        ]
+        return {"collections": visible}
     except Exception as exc:
         raise _database_error(exc) from exc
 
@@ -805,10 +817,24 @@ def create_collection(payload: CollectionRequest, request: Request) -> dict:
 
 
 @app.get("/documents")
-def documents(collection: str | None = None, limit: int | None = None, offset: int = 0) -> dict:
-    """The corpus grows, so the listing pages. `total` is what the filter matched."""
+def documents(
+    request: Request, collection: str | None = None, limit: int | None = None, offset: int = 0
+) -> dict:
+    """The corpus grows, so the listing pages. `total` is what the filter matched.
+
+    A listing with no filter shows the shared corpus plus the caller's own sandbox.
+    Another visitor's sandbox documents are not theirs to read, so they are left out.
+    """
     try:
         everything = corpus_mod.list_documents(collection)
+        if collection is None:
+            own = _sandbox_name((request.headers.get(SESSION_HEADER) or "").strip())
+            everything = [
+                doc
+                for doc in everything
+                if not str(doc.get("collection") or "").startswith(corpus_mod.SANDBOX_PREFIX)
+                or doc.get("collection") == own
+            ]
     except Exception as exc:
         raise _database_error(exc) from exc
     start = max(0, offset)
@@ -978,8 +1004,15 @@ def eval_latest() -> dict:
 
 
 @app.get("/documents/{document_id}")
-def document_detail(document_id: int) -> dict:
+def document_detail(document_id: int, request: Request) -> dict:
     try:
+        owner = corpus_mod.collection_name_for(document_id)
+        own = _sandbox_name((request.headers.get(SESSION_HEADER) or "").strip())
+        if owner and owner.startswith(corpus_mod.SANDBOX_PREFIX) and owner != own:
+            raise HTTPException(
+                status_code=404,
+                detail={"error": "not_found", "message": f"No document {document_id}."},
+            )
         return {"document": corpus_mod.get_document(document_id)}
     except HTTPException:
         raise
