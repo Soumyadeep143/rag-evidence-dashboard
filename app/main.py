@@ -10,7 +10,7 @@ from collections import defaultdict, deque
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 
-from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, Request, Response, UploadFile
 from fastapi.responses import JSONResponse, PlainTextResponse
 from pydantic import BaseModel, Field
 
@@ -691,10 +691,20 @@ def documents(collection: str | None = None, limit: int | None = None, offset: i
     }
 
 
-@app.post("/documents")
-def upload_document(payload: UploadRequest) -> dict:
+@app.post("/documents", status_code=202)
+def upload_document(payload: UploadRequest, wait: bool = False, response: Response = None) -> dict:
+    """Create the document and index it in the background by default.
+
+    `?wait=true` indexes inside the request, which is what the tests use. The default
+    is background because a free single-worker instance cannot hold a request open for
+    the length of an embedding run without the proxy returning 502 to the caller while
+    the work succeeds.
+    """
     try:
-        return corpus_mod.upload_document(payload.model_dump())
+        result = corpus_mod.upload_document(payload.model_dump(), wait=wait)
+        if response is not None and not wait:
+            response.status_code = 202
+        return result
     except corpus_mod.CorpusError as exc:
         raise HTTPException(status_code=exc.status_code, detail={"error": exc.code, "message": str(exc)}) from exc
     except Exception as exc:
@@ -821,25 +831,31 @@ def document_detail(document_id: int) -> dict:
         raise _database_error(exc) from exc
 
 
-@app.post("/documents/upload")
+@app.post("/documents/upload", status_code=202)
 async def upload_file(
+    response: Response,
     file: UploadFile = File(...),
     title: str | None = Form(default=None),
     collection: str | None = Form(default=None),
     licence: str | None = Form(default=None),
     url: str | None = Form(default=None),
+    wait: bool = False,
 ) -> dict:
-    """Ingest a markdown or text file. The JSON endpoint stays for scripted uploads."""
+    """Ingest a markdown or text file. Indexing runs in the background by default."""
     data = await file.read(UPLOAD_MAX_BYTES + 1)
     try:
-        return corpus_mod.upload_file(
+        result = corpus_mod.upload_file(
             filename=file.filename or "",
             data=data,
             title=title,
             collection=collection,
             licence=licence,
             url=url,
+            wait=wait,
         )
+        if not wait:
+            response.status_code = 202
+        return result
     except corpus_mod.CorpusError as exc:
         raise HTTPException(status_code=exc.status_code, detail={"error": exc.code, "message": str(exc)}) from exc
     except Exception as exc:

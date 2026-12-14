@@ -325,3 +325,26 @@ def test_an_interrupted_eval_run_keeps_its_cases_and_is_closed_out(collection_na
         assert conn.execute("select status from rag_eval_runs where id = %s", (run_id,)).fetchone()[0] == "interrupted"
         conn.execute("delete from rag_eval_runs where id = %s", (run_id,))
         conn.commit()
+
+
+def test_background_ingestion_reports_processing_then_indexes(collection_name):
+    """The default path returns before the embedding run and the row carries the
+    progress, because a single-worker instance cannot hold the request open."""
+    import time
+
+    created = corpus.upload_document(
+        {"title": "Background probe", "text": DOC, "collection": collection_name}, wait=False
+    )
+    document = created["document"]
+    assert created["background"] is True
+    assert document["status"] in ("processing", "indexed")
+    assert created["poll"] == f"/documents/{document['id']}"
+
+    for _ in range(60):
+        detail = corpus.get_document(document["id"])
+        if detail["status"] in ("indexed", "failed"):
+            break
+        time.sleep(0.5)
+    assert detail["status"] == "indexed", f"background ingestion ended as {detail['status']}"
+    assert detail["chunk_count"] >= 2
+    assert db.chunks_for_document(document["id"]) == detail["chunk_count"]

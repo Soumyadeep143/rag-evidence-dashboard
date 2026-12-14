@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import threading
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -134,7 +135,7 @@ def _duplicate(conn: psycopg.Connection, collection_id: int, content_hash: str) 
     return {"id": int(row[0]), "title": row[1], "source_path": row[2], "status": row[3]}
 
 
-def upload_document(payload: dict) -> dict:
+def upload_document(payload: dict, wait: bool = True) -> dict:
     title = (payload.get("title") or "").strip()
     text = payload.get("text") or ""
     collection_name = (payload.get("collection") or DEFAULT_COLLECTION).strip()
@@ -195,52 +196,32 @@ def upload_document(payload: dict) -> dict:
         document_id = int(row[0])
         conn.commit()
 
-    try:
-        chunks = chunk_markdown(text)
-        if not chunks:
-            raise CorpusError("No indexable text was found in this document.", code="nothing_to_index")
-        with db.connection() as conn:
-            for start in range(0, len(chunks), 64):
-                batch = chunks[start : start + 64]
-                vectors = embed_documents([chunk.text for chunk in batch])
-                with conn.cursor() as cursor:
-                    cursor.executemany(
-                        "insert into rag_chunks (document_id, ord, heading_path, text, char_start, char_end, embedding)"
-                        " values (%s, %s, %s, %s, %s, %s, %s)",
-                        [
-                            (document_id, chunk.ord, chunk.heading_path, chunk.text, chunk.char_start, chunk.char_end, vector)
-                            for chunk, vector in zip(batch, vectors)
-                        ],
-                    )
-            conn.execute(
-                "update rag_documents set status = 'indexed', chunk_count = %s, updated_at = now() where id = %s",
-                (len(chunks), document_id),
-            )
-            conn.commit()
-    except Exception as exc:  # ingestion failure is a visible state, not a 500
-        with db.connection() as conn:
-            conn.execute(
-                "delete from rag_chunks where document_id = %s", (document_id,)
-            )
-            conn.execute(
-                "update rag_documents set status = 'failed', chunk_count = 0, failure_reason = %s,"
-                " updated_at = now() where id = %s",
-                (f"{type(exc).__name__}: {exc}"[:500], document_id),
-            )
-            conn.commit()
-        raise CorpusError(
-            f"Ingestion failed for document {document_id} and it is marked failed: {exc}",
-            status_code=422,
-            code="ingestion_failed",
-        ) from exc
+    if not wait:
+        # The embedding work outlives the request: a single-worker free instance
+        # cannot hold an upload open for a minute without the proxy timing it out.
+        threading.Thread(target=_index_in_background, args=(document_id, text), daemon=True).start()
+        return {
+            "document": {
+                "id": document_id,
+                "collection": collection_name,
+                "title": title,
+                "source_path": source_path,
+                "chunks": 0,
+                "status": "processing",
+                "content_hash": content_hash,
+            },
+            "background": True,
+            "poll": f"/documents/{document_id}",
+        }
 
+    outcome = index_document(document_id, text)
     return {
         "document": {
             "id": document_id,
             "collection": collection_name,
             "title": title,
             "source_path": source_path,
-            "chunks": len(chunks),
+            "chunks": outcome["chunks"],
             "status": "indexed",
             "content_hash": content_hash,
         }
@@ -535,6 +516,7 @@ def upload_file(
     collection: str | None = None,
     licence: str | None = None,
     url: str | None = None,
+    wait: bool = True,
 ) -> dict:
     """Ingest an uploaded markdown or text file as one document.
 
@@ -569,7 +551,8 @@ def upload_file(
             "source_path": f"upload/{name}",
             "licence": licence,
             "url": url,
-        }
+        },
+        wait=wait,
     )
 
 
@@ -878,3 +861,56 @@ def close_interrupted_eval_runs(minutes: int = 30) -> int:
         )
         conn.commit()
     return int(result.rowcount or 0)
+
+
+INDEX_SEMAPHORE = threading.Semaphore(1)
+
+
+def _index_in_background(document_id: int, text: str) -> None:
+    """Index a document outside the request, one at a time."""
+    with INDEX_SEMAPHORE:
+        try:
+            index_document(document_id, text)
+        except Exception as exc:  # the failure is already recorded on the row
+            print(f"background ingestion failed for document {document_id}: {type(exc).__name__}: {exc}", flush=True)
+
+
+def index_document(document_id: int, text: str) -> dict:
+    """Chunk, embed and store a document that already has a row."""
+    try:
+        chunks = chunk_markdown(text)
+        if not chunks:
+            raise CorpusError("No indexable text was found in this document.", code="nothing_to_index")
+        with db.connection() as conn:
+            for start in range(0, len(chunks), 64):
+                batch = chunks[start : start + 64]
+                vectors = embed_documents([chunk.text for chunk in batch])
+                with conn.cursor() as cursor:
+                    cursor.executemany(
+                        "insert into rag_chunks (document_id, ord, heading_path, text, char_start, char_end, embedding)"
+                        " values (%s, %s, %s, %s, %s, %s, %s)",
+                        [
+                            (document_id, chunk.ord, chunk.heading_path, chunk.text, chunk.char_start, chunk.char_end, vector)
+                            for chunk, vector in zip(batch, vectors)
+                        ],
+                    )
+            conn.execute(
+                "update rag_documents set status = 'indexed', chunk_count = %s, updated_at = now() where id = %s",
+                (len(chunks), document_id),
+            )
+            conn.commit()
+    except Exception as exc:  # ingestion failure is a visible state, not a 500
+        with db.connection() as conn:
+            conn.execute("delete from rag_chunks where document_id = %s", (document_id,))
+            conn.execute(
+                "update rag_documents set status = 'failed', chunk_count = 0, failure_reason = %s,"
+                " updated_at = now() where id = %s",
+                (f"{type(exc).__name__}: {exc}"[:500], document_id),
+            )
+            conn.commit()
+        raise CorpusError(
+            f"Ingestion failed for document {document_id} and it is marked failed: {exc}",
+            status_code=422,
+            code="ingestion_failed",
+        ) from exc
+    return {"document_id": document_id, "chunks": len(chunks), "status": "indexed"}

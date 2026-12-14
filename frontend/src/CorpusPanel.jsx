@@ -32,6 +32,16 @@ export default function CorpusPanel({ onChanged }) {
 
   useEffect(() => { load() }, [load])
 
+  const pollUntilIndexed = async (documentId) => {
+    for (let attempt = 0; attempt < 90; attempt += 1) {
+      const payload = await api.document(documentId)
+      if (payload.document.status !== 'processing') return payload.document
+      setMessage(`Document ${documentId} is indexing… (${attempt * 2}s)`)
+      await new Promise((resolve) => setTimeout(resolve, 2000))
+    }
+    return null
+  }
+
   const upload = async (event) => {
     event.preventDefault()
     setBusy(true)
@@ -41,8 +51,11 @@ export default function CorpusPanel({ onChanged }) {
       const payload = { ...form }
       Object.keys(payload).forEach((key) => { if (!payload[key]) delete payload[key] })
       const result = await api.upload(payload)
+      const finished = result.background ? await pollUntilIndexed(result.document.id) : result.document
       setMessage(
-        `Indexed document ${result.document.id} "${result.document.title}" into ${result.document.collection}: ${result.document.chunks} chunks.`
+        finished
+          ? `Indexed document ${finished.id} "${finished.title}" into ${finished.collection}: ${finished.chunk_count} chunks, status ${finished.status}.`
+          : `Document ${result.document.id} is still indexing; check the list in a moment.`
       )
       setForm({ ...EMPTY_FORM, collection: form.collection })
       await load()
@@ -66,8 +79,11 @@ export default function CorpusPanel({ onChanged }) {
         licence: form.licence,
         title: form.title || undefined,
       })
+      const finished = result.background ? await pollUntilIndexed(result.document.id) : result.document
       setMessage(
-        `Indexed ${result.document.title} into ${result.document.collection}: ${result.document.chunks} chunks from ${result.document.source_path}.`
+        finished
+          ? `Indexed ${finished.title} into ${finished.collection}: ${finished.chunk_count} chunks from ${finished.source_path}, status ${finished.status}.`
+          : `${result.document.title} is still indexing; check the list in a moment.`
       )
       setFile(null)
       event.target.reset?.()
