@@ -1,33 +1,63 @@
 # Test report
 
-Last run: 2026-12-14, repository at `356f034`, on a machine with a real Postgres 16
-and pgvector (a scratch cluster, not a mock).
+Last run: 2026-12-14, on a machine with a real Postgres 16 and pgvector (a scratch
+cluster, not a mock). 80 tests.
 
 ## Commands and real output
 
 ```
-$ DATABASE_URL=postgresql://… python -m pytest tests -q
-36 passed in 2.36s
+$ DATABASE_URL=postgresql://postgres@127.0.0.1:55432/ragtest python -m pytest -q
+80 passed, 2 warnings in 2.57s
 
-$ python -m pytest tests -q          # no DATABASE_URL: the database tests skip
-22 passed, 14 skipped in 0.71s
+$ python -m pytest -q                # no DATABASE_URL: the database tests skip
+62 passed, 18 skipped in 0.80s
 
-$ python -m ruff check app tests evals ingest
+$ ruff check .
 All checks passed!
 ```
 
-36 tests in five files:
+80 tests in seven files:
 
 | File | Tests | What it covers |
 | --- | --- | --- |
-| `tests/test_api.py` | 13 | API contract through FastAPI's TestClient with the database and embedder stubbed |
-| `tests/test_corpus_lifecycle.py` | 12 | the real database: upload, duplicate, delete, reindex, scoping, saved queries, eval dataset, embedding versions |
+| `tests/test_api.py` | 33 | API contract through FastAPI's TestClient: session scoping, write gate, admin gate, scope of every corpus read, rate limiting, security headers |
+| `tests/test_corpus_lifecycle.py` | 16 | the real database: upload, duplicate, delete, reindex, scoping, saved queries, eval dataset, embedding versions, background ingestion |
 | `tests/test_bootstrap.py` | 2 | creating a database the app has never used, and re-running the schema step |
 | `tests/test_chunking.py` | 5 | heading paths, character offsets, windowing, short-section folding, title fallback |
-| `tests/test_answer.py` | 4 | citation parsing, prompt numbering, the no-key path |
+| `tests/test_answer.py` | 7 | citation parsing, prompt numbering, the no-key path, refusal handling |
+| `tests/test_no_tracked_secrets.py` | 4 | no tracked env or key file, no hard-coded credential, and a positive control proving the scanner fires |
+| `tests/test_bundle_artifact.py` | 13 | the shipped bundle carries no credential: clean scan, one planted key per provider, and a key next to the word fake |
 
 The database tests skip when `DATABASE_URL` is unset, so a machine without a
-database reports 22 passed and 14 skipped rather than a false green.
+database reports 62 passed and 18 skipped rather than a false green. The bundle scan
+skips when `frontend/dist` is absent, which is why the skip count is larger than the
+database tests alone.
+
+## Standing up the scratch database (the recipe, learned the hard way)
+
+A server started through `pgserver`'s Python API is a child of that process: it dies
+when the shell call ends, and the next call then reports
+`connection is bad: connection to server on socket … failed: No such file or directory`.
+That error looks exactly like a product defect and is not one. Two runs were lost to it.
+
+What works, from `pgserver`'s bundled binaries:
+
+```
+PG=.venv/lib/python3.10/site-packages/pgserver/pginstall/bin
+$PG/pg_ctl -D /tmp/pgdata3 -o "-p 55432 -h 127.0.0.1 -k /tmp" -l /tmp/pg3.log -w -t 20 start
+$PG/pg_isready -h 127.0.0.1 -p 55432
+DATABASE_URL=postgresql://postgres@127.0.0.1:55432/ragtest python -m pytest -q
+```
+
+Two failures follow a killed cluster and both need clearing first:
+
+- `lock file "postmaster.pid" already exists` — delete `/tmp/pgdata3/postmaster.pid`.
+- `pre-existing shared memory block (key …, ID …) is still in use` — an orphaned
+  postmaster is holding it. Kill that PID specifically (`kill -9 <pid>` from the
+  message), then remove the pid file and start again.
+
+A `pkill -f postgres` is the wrong tool: it can take the calling shell with it and the
+call returns with no output at all.
 
 ## Baseline before this pass
 

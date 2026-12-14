@@ -99,6 +99,10 @@ alter table rag_query_log add column if not exists collections text;
 alter table rag_query_log add column if not exists document_id int;
 alter table rag_query_log add column if not exists request_id text;
 alter table rag_query_log add column if not exists cached boolean not null default false;
+-- Who asked. The query log holds other people's words, so a listing without a session
+-- filter would show one visitor what another asked.
+alter table rag_query_log add column if not exists session_id text;
+create index if not exists rag_query_log_session_idx on rag_query_log (session_id, created_at desc);
 
 -- A saved test query is a question plus the retrieval configuration it was
 -- judged under, so a result can be reproduced instead of remembered.
@@ -113,6 +117,10 @@ create table if not exists rag_saved_queries (
   created_at timestamptz not null default now()
 );
 
+-- A saved query belongs to the session that saved it: a listing without a session
+-- filter would show one visitor another's saved questions.
+alter table rag_saved_queries add column if not exists session_id text;
+
 -- The evaluation dataset is data, not a file in the repo: cases can be added,
 -- retired and re-run without a deploy.
 create table if not exists rag_eval_cases (
@@ -126,6 +134,10 @@ create table if not exists rag_eval_cases (
 );
 
 create unique index if not exists rag_eval_cases_question_idx on rag_eval_cases (question);
+
+-- Cases a visitor adds belong to their session; the published dataset is the rows with
+-- no session, which is what a run evaluates.
+alter table rag_eval_cases add column if not exists session_id text;
 
 -- Which part of the dataset a case belongs to: the ten hand-written seed cases,
 -- the heading-derived expansion, or one added through the API. Reported separately

@@ -407,3 +407,63 @@ def test_reindex_stale_is_refused_without_an_admin_token(client, monkeypatch):
     response = client.post("/maintenance/reindex-stale")
     assert response.status_code == 403
     assert "ran" not in called
+
+
+def test_query_log_is_read_through_the_callers_session(client, monkeypatch):
+    seen = {}
+    monkeypatch.setattr(
+        main_module.corpus_mod,
+        "recent_queries",
+        lambda limit=20, session_id=None: seen.update(limit=limit, session=session_id) or [],
+    )
+    client.get("/queries", headers=SANDBOX_SESSION)
+    assert seen["session"] == "testsession1234"
+
+
+def test_saved_queries_are_scoped_and_deleted_by_owner(client, monkeypatch):
+    seen = {}
+    monkeypatch.setattr(
+        main_module.corpus_mod,
+        "list_saved_queries",
+        lambda session_id=None: seen.update(session=session_id) or [],
+    )
+    client.get("/saved-queries", headers=SANDBOX_SESSION)
+    assert seen["session"] == "testsession1234"
+
+    deleted = {}
+
+    def fake_delete(query_id, session_id=None):
+        deleted.update(id=query_id, session=session_id)
+        return {"deleted": True, "id": query_id}
+
+    monkeypatch.setattr(main_module.corpus_mod, "delete_saved_query", fake_delete)
+    client.delete("/saved-queries/7", headers=SANDBOX_SESSION)
+    assert deleted == {"id": 7, "session": "testsession1234"}
+
+
+def test_eval_cases_show_the_published_dataset_plus_the_callers_own(client, monkeypatch):
+    published = [{"id": 1, "question": "published one", "suite": "seed"}]
+    mine = [{"id": 2, "question": "mine", "suite": "custom"}]
+    monkeypatch.setattr(
+        main_module.corpus_mod,
+        "list_eval_cases",
+        lambda active_only=False, session_id=None: mine if session_id else published,
+    )
+    body = client.get("/eval/cases", headers=SANDBOX_SESSION).json()
+    assert [case["id"] for case in body["cases"]] == [1, 2]
+
+
+def test_a_new_eval_case_is_stored_against_the_callers_session(client, monkeypatch):
+    seen = {}
+
+    def fake_create(payload):
+        seen.update(payload)
+        return {"id": 3, **payload}
+
+    monkeypatch.setattr(main_module.corpus_mod, "create_eval_case", fake_create)
+    client.post(
+        "/eval/cases",
+        headers=SANDBOX_SESSION,
+        json={"question": "a question of my own", "expected_source": "tutorial/body.md"},
+    )
+    assert seen["session_id"] == "testsession1234"

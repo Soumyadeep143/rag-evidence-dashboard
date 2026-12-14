@@ -117,6 +117,16 @@ def _session_id(request: Request) -> str:
     return raw
 
 
+def _session_or_none(request: Request) -> str | None:
+    """The caller's session when they present a valid one; None otherwise.
+
+    Reads stay open, so a missing session is not an error here: it means the caller
+    sees the shared corpus and their own (empty) history rather than anyone else's.
+    """
+    raw = (request.headers.get(SESSION_HEADER) or "").strip()
+    return raw if re.fullmatch(r"[A-Za-z0-9_-]{8,64}", raw) else None
+
+
 def _sandbox_name(session_id: str) -> str:
     return f"{corpus_mod.SANDBOX_PREFIX}{session_id[:24]}"
 
@@ -540,6 +550,7 @@ def ask(payload: AskRequest, request: Request) -> dict:
                     "document_id": filters["document_id"],
                     "request_id": request_id,
                     "cached": cached,
+                    "session_id": _session_or_none(request),
                 }
             )
         except Exception as exc:
@@ -667,6 +678,7 @@ def compare(payload: CompareRequest, request: Request) -> dict:
                 "collections": ",".join(filters["collections"] or []),
                 "document_id": filters["document_id"],
                 "request_id": getattr(request.state, "request_id", None),
+                "session_id": _session_or_none(request),
             }
         )
     except Exception as exc:
@@ -951,9 +963,10 @@ def consistency() -> dict:
 
 
 @app.get("/queries")
-def queries(limit: int = 20) -> dict:
+def queries(request: Request, limit: int = 20) -> dict:
+    """This caller's own questions. Another visitor's questions are not theirs to read."""
     try:
-        return {"queries": corpus_mod.recent_queries(max(1, min(limit, 100)))}
+        return {"queries": corpus_mod.recent_queries(max(1, min(limit, 100)), _session_or_none(request))}
     except Exception as exc:
         raise _database_error(exc) from exc
 
@@ -1099,17 +1112,19 @@ async def upload_file(
 
 
 @app.get("/saved-queries")
-def saved_queries() -> dict:
+def saved_queries(request: Request) -> dict:
     try:
-        return {"queries": corpus_mod.list_saved_queries()}
+        return {"queries": corpus_mod.list_saved_queries(_session_or_none(request))}
     except Exception as exc:
         raise _database_error(exc) from exc
 
 
 @app.post("/saved-queries")
-def save_query(payload: SavedQueryRequest) -> dict:
+def save_query(payload: SavedQueryRequest, request: Request) -> dict:
     try:
-        return {"query": corpus_mod.create_saved_query(payload.model_dump())}
+        body = payload.model_dump()
+        body["session_id"] = _session_or_none(request)
+        return {"query": corpus_mod.create_saved_query(body)}
     except HTTPException:
         raise
     except corpus_mod.CorpusError as exc:
@@ -1119,9 +1134,9 @@ def save_query(payload: SavedQueryRequest) -> dict:
 
 
 @app.delete("/saved-queries/{query_id}")
-def remove_saved_query(query_id: int) -> dict:
+def remove_saved_query(query_id: int, request: Request) -> dict:
     try:
-        return corpus_mod.delete_saved_query(query_id)
+        return corpus_mod.delete_saved_query(query_id, _session_or_none(request))
     except HTTPException:
         raise
     except corpus_mod.CorpusError as exc:
@@ -1134,7 +1149,7 @@ def remove_saved_query(query_id: int) -> dict:
 def run_saved_query(query_id: int, request: Request) -> dict:
     """Re-run a saved test query with the configuration it was saved under."""
     try:
-        saved = corpus_mod.get_saved_query(query_id)
+        saved = corpus_mod.get_saved_query(query_id, _session_or_none(request))
     except HTTPException:
         raise
     except corpus_mod.CorpusError as exc:
@@ -1163,17 +1178,24 @@ def run_saved_query(query_id: int, request: Request) -> dict:
 
 
 @app.get("/eval/cases")
-def eval_cases() -> dict:
+def eval_cases(request: Request) -> dict:
+    """The published dataset plus whatever this caller added. Runs only ever use the published one."""
     try:
-        return {"cases": corpus_mod.list_eval_cases()}
+        session = _session_or_none(request)
+        published = corpus_mod.list_eval_cases()
+        mine = corpus_mod.list_eval_cases(session_id=session) if session else []
+        seen = {case["id"] for case in published}
+        return {"cases": published + [case for case in mine if case["id"] not in seen]}
     except Exception as exc:
         raise _database_error(exc) from exc
 
 
 @app.post("/eval/cases")
-def add_eval_case(payload: EvalCaseRequest) -> dict:
+def add_eval_case(payload: EvalCaseRequest, request: Request) -> dict:
     try:
-        return {"case": corpus_mod.create_eval_case(payload.model_dump())}
+        body = payload.model_dump()
+        body["session_id"] = _session_or_none(request)
+        return {"case": corpus_mod.create_eval_case(body)}
     except HTTPException:
         raise
     except corpus_mod.CorpusError as exc:
@@ -1183,9 +1205,9 @@ def add_eval_case(payload: EvalCaseRequest) -> dict:
 
 
 @app.delete("/eval/cases/{case_id}")
-def remove_eval_case(case_id: int) -> dict:
+def remove_eval_case(case_id: int, request: Request) -> dict:
     try:
-        return corpus_mod.delete_eval_case(case_id)
+        return corpus_mod.delete_eval_case(case_id, _session_or_none(request))
     except HTTPException:
         raise
     except corpus_mod.CorpusError as exc:

@@ -421,8 +421,9 @@ def record_query(entry: dict) -> None:
     with db.connection() as conn:
         conn.execute(
             "insert into rag_query_log (trace_id, question, operation, status, top_source, best_similarity,"
-            " passage_count, embed_ms, search_ms, answer_ms, collections, document_id, request_id, cached)"
-            " values (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)"
+            " passage_count, embed_ms, search_ms, answer_ms, collections, document_id, request_id, cached,"
+            " session_id)"
+            " values (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)"
             " on conflict (trace_id) do nothing",
             (
                 entry["trace_id"],
@@ -439,18 +440,20 @@ def record_query(entry: dict) -> None:
                 entry.get("document_id"),
                 entry.get("request_id"),
                 bool(entry.get("cached", False)),
+                entry.get("session_id"),
             ),
         )
         conn.commit()
 
 
-def recent_queries(limit: int = 20) -> list[dict]:
+def recent_queries(limit: int = 20, session_id: str | None = None) -> list[dict]:
+    """One caller's questions. The log holds other people's words, so it is never global."""
     with db.connection() as conn:
         rows = conn.execute(
             "select trace_id, question, operation, status, top_source, best_similarity, passage_count,"
             " embed_ms, search_ms, answer_ms, created_at, collections, document_id, request_id, cached"
-            " from rag_query_log order by id desc limit %s",
-            (limit,),
+            " from rag_query_log where session_id is not distinct from %s order by id desc limit %s",
+            (session_id, limit),
         ).fetchall()
     return [
         {
@@ -661,11 +664,12 @@ def _clean_scope(collections) -> str:
     return ",".join(sorted({item for item in items if item}))
 
 
-def list_saved_queries() -> list[dict]:
+def list_saved_queries(session_id: str | None = None) -> list[dict]:
     with db.connection() as conn:
         rows = conn.execute(
             "select id, label, question, collections, top_k, threshold, notes, created_at"
-            " from rag_saved_queries order by id desc"
+            " from rag_saved_queries where session_id is not distinct from %s order by id desc",
+            (session_id,),
         ).fetchall()
     return [
         {
@@ -698,8 +702,8 @@ def create_saved_query(payload: dict) -> dict:
         raise CorpusError("threshold must be between 0 and 1.", code="invalid_threshold")
     with db.connection() as conn:
         row = conn.execute(
-            "insert into rag_saved_queries (label, question, collections, top_k, threshold, notes)"
-            " values (%s, %s, %s, %s, %s, %s) returning id, created_at",
+            "insert into rag_saved_queries (label, question, collections, top_k, threshold, notes,"
+            " session_id) values (%s, %s, %s, %s, %s, %s, %s) returning id, created_at",
             (
                 label[:80],
                 question[:500],
@@ -707,6 +711,7 @@ def create_saved_query(payload: dict) -> dict:
                 None if top_k is None else int(top_k),
                 None if threshold is None else float(threshold),
                 notes[:500],
+                payload.get("session_id"),
             ),
         ).fetchone()
         conn.commit()
@@ -722,16 +727,19 @@ def create_saved_query(payload: dict) -> dict:
     }
 
 
-def get_saved_query(query_id: int) -> dict:
-    for entry in list_saved_queries():
+def get_saved_query(query_id: int, session_id: str | None = None) -> dict:
+    for entry in list_saved_queries(session_id):
         if entry["id"] == query_id:
             return entry
     raise CorpusError(f"Saved query {query_id} does not exist.", status_code=404, code="saved_query_not_found")
 
 
-def delete_saved_query(query_id: int) -> dict:
+def delete_saved_query(query_id: int, session_id: str | None = None) -> dict:
     with db.connection() as conn:
-        result = conn.execute("delete from rag_saved_queries where id = %s", (query_id,))
+        result = conn.execute(
+            "delete from rag_saved_queries where id = %s and session_id is not distinct from %s",
+            (query_id, session_id),
+        )
         conn.commit()
     if not result.rowcount:
         raise CorpusError(f"Saved query {query_id} does not exist.", status_code=404, code="saved_query_not_found")
@@ -743,13 +751,27 @@ def delete_saved_query(query_id: int) -> dict:
 # ---------------------------------------------------------------------------
 
 
-def list_eval_cases(active_only: bool = False) -> list[dict]:
+def list_eval_cases(active_only: bool = False, session_id: str | None = None) -> list[dict]:
+    """The published dataset by default; a caller's own cases only when asked for.
+
+    A run evaluates the published dataset (rows with no session), so a visitor adding
+    cases cannot change the numbers the site publishes.
+    """
+    clauses = []
+    if active_only:
+        clauses.append("active")
+    if session_id is None:
+        clauses.append("session_id is null")  # the published dataset, which runs evaluate
+        params: tuple = ()
+    else:
+        clauses.append("session_id = %s")
+        params = (session_id,)
+    where = " where " + " and ".join(clauses)
     with db.connection() as conn:
         rows = conn.execute(
             "select id, question, expected_source, required_facts, must_refuse, active, created_at, suite"
-            " from rag_eval_cases"
-            + (" where active" if active_only else "")
-            + " order by id"
+            " from rag_eval_cases" + where + " order by id",
+            params,
         ).fetchall()
     return [
         {
@@ -785,9 +807,10 @@ def create_eval_case(payload: dict) -> dict:
     with db.connection() as conn:
         try:
             row = conn.execute(
-                "insert into rag_eval_cases (question, expected_source, required_facts, must_refuse, suite)"
-                " values (%s, %s, %s::jsonb, %s, %s) returning id, created_at",
-                (question[:500], expected_source[:300], json.dumps(facts), must_refuse, suite),
+                "insert into rag_eval_cases (question, expected_source, required_facts, must_refuse, suite,"
+                " session_id) values (%s, %s, %s::jsonb, %s, %s, %s) returning id, created_at",
+                (question[:500], expected_source[:300], json.dumps(facts), must_refuse, suite,
+                 payload.get("session_id")),
             ).fetchone()
         except psycopg.errors.UniqueViolation as exc:
             conn.rollback()
@@ -807,18 +830,24 @@ def create_eval_case(payload: dict) -> dict:
     }
 
 
-def set_eval_case_active(case_id: int, active: bool) -> dict:
+def set_eval_case_active(case_id: int, active: bool, session_id: str | None = None) -> dict:
     with db.connection() as conn:
-        result = conn.execute("update rag_eval_cases set active = %s where id = %s", (active, case_id))
+        result = conn.execute(
+            "update rag_eval_cases set active = %s where id = %s and session_id is not distinct from %s",
+            (active, case_id, session_id),
+        )
         conn.commit()
     if not result.rowcount:
         raise CorpusError(f"Eval case {case_id} does not exist.", status_code=404, code="case_not_found")
     return {"id": case_id, "active": active}
 
 
-def delete_eval_case(case_id: int) -> dict:
+def delete_eval_case(case_id: int, session_id: str | None = None) -> dict:
     with db.connection() as conn:
-        result = conn.execute("delete from rag_eval_cases where id = %s", (case_id,))
+        result = conn.execute(
+            "delete from rag_eval_cases where id = %s and session_id is not distinct from %s",
+            (case_id, session_id),
+        )
         conn.commit()
     if not result.rowcount:
         raise CorpusError(f"Eval case {case_id} does not exist.", status_code=404, code="case_not_found")
