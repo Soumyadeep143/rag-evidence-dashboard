@@ -4,6 +4,26 @@ Reviewed 2026-12-14 against the deployed service and the source, not against
 intentions. Every "verified" line was checked by calling the deployment or reading the
 code path.
 
+## Secret scanning alerts on this repository (2026-12-14)
+
+GitHub secret scanning raised two alerts on `tests/test_bundle_artifact.py` at commit
+`24b2c10c`, created 02:51:22Z, types `google_api_key` and `openai_api_key`. Both are
+fixtures this repository generated for its own scanner tests: they are the planted keys
+the bundle scanner is asserted to detect, they were never issued by any provider, and
+they have never been used against any service.
+
+Both are now resolved with the reason `used_in_tests`, which is accurate — "false
+positive" would not be, because the strings are exactly the shape the scanner exists to
+find. The alert was correct about the pattern and wrong only about the intent.
+
+What this costs: a fixture that is a real key shape will always trip push protection or
+secret scanning eventually, and a repository that resolves them by habit will one day
+resolve a real one the same way. The durable fix is to build fixtures at run time from
+fragments with `"".join([...])` rather than `+`, because CPython folds adjacent literals
+and concatenation at compile time and the shape then reappears in the `.pyc`. That change
+is recorded in the roadmap rather than made here, because rewriting a published commit to
+hide a synthetic value would obscure the record of what happened.
+
 ## What the product holds
 
 No user accounts, no personal data, no payment data, no credentials. The assets are
