@@ -20,9 +20,10 @@ What this costs: a fixture that is a real key shape will always trip push protec
 secret scanning eventually, and a repository that resolves them by habit will one day
 resolve a real one the same way. The durable fix is to build fixtures at run time from
 fragments with `"".join([...])` rather than `+`, because CPython folds adjacent literals
-and concatenation at compile time and the shape then reappears in the `.pyc`. That change
-is recorded in the roadmap rather than made here, because rewriting a published commit to
-hide a synthetic value would obscure the record of what happened.
+and concatenation at compile time and the shape then reappears in the `.pyc`. That change has since been made in the working tree — the fixtures are assembled with
+`"".join([...])`, which the compiler does not fold — while the published commit keeps the
+original literals, because rewriting it to hide a synthetic value would obscure the record
+of what happened.
 
 ## What the product holds
 

@@ -5,13 +5,13 @@ carries the measurement or the gap that justifies it.
 
 ## Now
 
-**0. Assemble the scanner's fixtures at run time.** The bundle scanner's planted keys are
-key-shaped literals in `tests/test_bundle_artifact.py`, which is why GitHub secret scanning
-raised two alerts on commit `24b2c10c`. Both are resolved as `used_in_tests`, and both are
-synthetic. The durable fix is `"".join([...])` rather than `+`, because CPython folds
-adjacent literals and concatenation at compile time, so the shape comes back in the `.pyc`
-even after the source is cleaned. Until then every fixture-shaped literal risks a push
-being refused by push protection, which costs a deployment attempt.
+**0. DONE — the scanner's fixtures are assembled at run time.** They were key-shaped
+literals in `tests/test_bundle_artifact.py`, which is why GitHub secret scanning raised two
+alerts on `24b2c10c`; both were synthetic and are resolved `used_in_tests`. They are now
+built with `"".join([...])` rather than `+`, because CPython folds literals and
+concatenation at compile time and the shape would come back in the `.pyc`; a join is not
+folded. `grep` for the four provider prefixes in that file returns nothing, and all ten
+per-provider detection tests still pass.
 
 **0b. Set `WRITE_TOKEN` on the Render service.** The admin path for authorised ingestion
 exists and is inert without it, so the shared corpus is read-only to everyone, including
