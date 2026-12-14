@@ -348,3 +348,37 @@ def test_background_ingestion_reports_processing_then_indexes(collection_name):
     assert detail["status"] == "indexed", f"background ingestion ended as {detail['status']}"
     assert detail["chunk_count"] >= 2
     assert db.chunks_for_document(document["id"]) == detail["chunk_count"]
+
+
+def test_answer_coverage_is_derived_from_case_rows_when_the_run_has_none(collection_name):
+    """A run recorded before the coverage columns existed still knows how many cases answered.
+
+    Without this, an old run's correctness figure (14% over 50 cases where 42 were never
+    answered) is presented as the system's accuracy with nothing to qualify it.
+    """
+    from app import main as main_module
+
+    with db.connection() as conn:
+        run = conn.execute(
+            "insert into rag_eval_runs (started_at, finished_at, retrieval_hit_rate,"
+            " answer_correctness, cases_total, top_k, threshold, answer_model, embed_model,"
+            " detail, status)"
+            " values (now(), now(), 0.94, 0.14, 3, 6, 0.65, 'test-model', 'test-embed',"
+            " '{}'::jsonb, 'complete') returning id"
+        ).fetchone()
+        run_id = int(run[0])
+        for index, status in enumerate(["answered", "answer_unavailable", "answer_unavailable"]):
+            conn.execute(
+                "insert into rag_eval_case_results (run_id, case_key, question, answer_status)"
+                " values (%s, %s, %s, %s)",
+                (run_id, f"case-{index}", f"question {index}", status),
+            )
+        conn.commit()
+    try:
+        answered, unavailable, coverage = main_module._answer_coverage(run_id, 0, 0, None)
+        assert (answered, unavailable) == (1, 2)
+        assert coverage == pytest.approx(0.3333, abs=1e-3)
+    finally:
+        with db.connection() as conn:
+            conn.execute("delete from rag_eval_runs where id = %s", (run_id,))
+            conn.commit()

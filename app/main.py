@@ -1030,6 +1030,33 @@ def eval_run(request: Request, mode: str | None = None) -> dict:
 
 
 @app.get("/eval/latest")
+def _answer_coverage(run_id: int, answered: int | None, unavailable: int | None, coverage: float | None):
+    """How many cases actually got an answer.
+
+    Runs recorded before the coverage columns existed carry zeros there while their per-case
+    rows know the truth, so the case rows are the fallback. A correctness figure over a run
+    where most cases were never answered is not a correctness figure, and the page has to be
+    able to say so.
+    """
+    if coverage is not None and (answered or unavailable):
+        return answered, unavailable, float(coverage)
+    try:
+        with db.connection() as conn:
+            row = conn.execute(
+                "select count(*) filter (where answer_status = 'answered'),"
+                " count(*) filter (where answer_status = 'answer_unavailable'), count(*)"
+                " from rag_eval_case_results where run_id = %s",
+                (run_id,),
+            ).fetchone()
+    except Exception as exc:
+        print(f"coverage derivation failed: {type(exc).__name__}: {exc}", flush=True)
+        return answered, unavailable, coverage
+    if not row or not int(row[2]):
+        return answered, unavailable, coverage
+    got, missed, total = int(row[0]), int(row[1]), int(row[2])
+    return got, missed, round(got / total, 4)
+
+
 def eval_latest() -> dict:
     state = {"running": _EVAL_STATE["running"], "started_at": _EVAL_STATE["started_at"], "error": _EVAL_STATE["error"]}
     with db.connection() as conn:
@@ -1041,6 +1068,8 @@ def eval_latest() -> dict:
         ).fetchone()
     if not row:
         return {"run": None, **state}
+    run_id = int(row[0])
+    answered, unavailable, answered_from_results = _answer_coverage(run_id, row[16], row[17], row[18])
     return {
         "state": state,
         "run": {
@@ -1060,9 +1089,12 @@ def eval_latest() -> dict:
             "mrr": row[13],
             "status": row[14],
             "cases_done": row[15],
-            "answers_answered": row[16],
-            "answers_unavailable": row[17],
-            "answer_coverage": row[18],
+            "answers_answered": answered,
+            "answers_unavailable": unavailable,
+            "answer_coverage": answered_from_results,
+            "answer_correctness_basis": (
+                "answered cases only" if answered_from_results is not None and answered_from_results < 0.999 else None
+            ),
         }
     }
 

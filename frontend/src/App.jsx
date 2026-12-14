@@ -398,7 +398,14 @@ export default function App() {
               <div className="stat"><span className="stat-label">Retrieval hit rate</span>
                 <span className="stat-value">{(evaluation.retrieval_hit_rate * 100).toFixed(1)}%</span></div>
               <div className="stat"><span className="stat-label">Answer correctness</span>
-                <span className="stat-value">{(evaluation.answer_correctness * 100).toFixed(1)}%</span></div>
+                <span className="stat-value">{(evaluation.answer_correctness * 100).toFixed(1)}%</span>
+                {evaluation.answer_coverage != null && evaluation.answer_coverage < 0.999 ? (
+                  <span className="stat-note">
+                    over {evaluation.answers_answered} of {evaluation.cases_total} cases —{' '}
+                    {evaluation.answers_unavailable} were never answered, so this is not the
+                    system's accuracy
+                  </span>
+                ) : null}</div>
               <div className="stat"><span className="stat-label">Top-1 source</span>
                 <span className="stat-value">{evaluation.top1_accuracy == null ? '–' : `${(evaluation.top1_accuracy * 100).toFixed(1)}%`}</span></div>
               <div className="stat"><span className="stat-label">MRR</span>
