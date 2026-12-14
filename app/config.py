@@ -32,3 +32,9 @@ DEFAULT_COLLECTION = os.getenv("DEFAULT_COLLECTION", "fastapi-docs")
 # "dense" (cosine only) or "hybrid" (cosine fused with lexical ranks). Default is
 # dense until a measured eval run says hybrid is better on this corpus.
 RETRIEVAL_MODE = os.getenv("RETRIEVAL_MODE", "dense").strip().lower() or "dense"
+
+# The corpus is shared: every visitor's answers come from the same documents, so an
+# open write surface lets anyone change what the site serves. When WRITE_TOKEN is set
+# every mutating request must present it in X-Write-Token. Unset means writes are open,
+# which /health reports rather than leaving the state to be guessed.
+WRITE_TOKEN = os.getenv("WRITE_TOKEN", "").strip()

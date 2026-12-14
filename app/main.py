@@ -1,8 +1,10 @@
 """HTTP API for the retrieval evidence dashboard."""
 from __future__ import annotations
 
+import hmac
 import json
 import os
+import re
 import threading
 import time
 import uuid
@@ -32,6 +34,7 @@ from .config import (
     TOP_K,
     UPLOAD_MAX_BYTES,
     WRITE_RATE_LIMIT,
+    WRITE_TOKEN,
 )
 from .embed import embed_query
 
@@ -94,12 +97,105 @@ def _write_allowed(key: str) -> tuple[bool, int]:
     return True, 0
 
 
+SESSION_HEADER = "x-session-id"
+
+
+def _session_id(request: Request) -> str:
+    """The caller's session, issued by the client and required for any write."""
+    raw = (request.headers.get(SESSION_HEADER) or "").strip()
+    if not re.fullmatch(r"[A-Za-z0-9_-]{8,64}", raw):
+        raise HTTPException(
+            status_code=400,
+            detail={
+                "error": "session_required",
+                "message": (
+                    "Writes go to your own sandbox collection, so they need a session id in "
+                    "the X-Session-Id header. The dashboard generates one in your browser."
+                ),
+            },
+        )
+    return raw
+
+
+def _sandbox_name(session_id: str) -> str:
+    return f"{corpus_mod.SANDBOX_PREFIX}{session_id[:24]}"
+
+
+def _sandbox_collection(request: Request) -> str:
+    name = _sandbox_name(_session_id(request))
+    corpus_mod.ensure_default_collection(name)
+    return name
+
+
+def _own_document(document_id: int, request: Request) -> None:
+    """Refuse a write against a document outside the caller's own sandbox."""
+    owner = corpus_mod.collection_name_for(document_id)
+    if owner is None:
+        raise HTTPException(
+            status_code=404,
+            detail={"error": "not_found", "message": f"No document {document_id}."},
+        )
+    if owner != _sandbox_name(_session_id(request)):
+        raise HTTPException(
+            status_code=403,
+            detail={
+                "error": "shared_corpus_read_only",
+                "message": (
+                    f"Document {document_id} is part of the shared corpus, which is read-only. "
+                    "Add documents to your own sandbox and delete those."
+                ),
+            },
+        )
+
+
+def _same_secret(presented: str, expected: str) -> bool:
+    return hmac.compare_digest(presented.encode(), expected.encode())
+
+
+def _reject_write(request: Request, request_id: str, started: float) -> JSONResponse:
+    """Refuse a mutation that did not present the corpus write token."""
+    response = JSONResponse(
+        status_code=401,
+        content={
+            "detail": {
+                "error": "write_token_required",
+                "message": (
+                    "This corpus is shared by everyone using the dashboard, so adding, "
+                    "deleting or re-indexing documents requires an access token. Send it "
+                    "in the X-Write-Token header. Reading, asking and comparing stay open."
+                ),
+            }
+        },
+    )
+    response.headers["x-request-id"] = request_id
+    response.headers["www-authenticate"] = 'WriteToken realm="corpus"'
+    print(
+        json.dumps(
+            {
+                "event": "request",
+                "request_id": request_id,
+                "method": request.method,
+                "path": request.url.path,
+                "status": 401,
+                "duration_ms": int((time.perf_counter() - started) * 1000),
+            }
+        ),
+        flush=True,
+    )
+    return response
+
+
 @app.middleware("http")
 async def request_context(request: Request, call_next):
     """Give every request an id, log one structured line, and cap write bursts."""
     request_id = (request.headers.get("x-request-id") or uuid.uuid4().hex[:12])[:32]
     request.state.request_id = request_id
     started = time.perf_counter()
+
+    if request.method in WRITE_METHODS and request.url.path not in WRITE_EXEMPT and WRITE_TOKEN:
+        presented = (request.headers.get("x-write-token") or "").strip()
+        if not _same_secret(presented, WRITE_TOKEN):
+            return _reject_write(request, request_id, started)
 
     if request.method in WRITE_METHODS and request.url.path not in WRITE_EXEMPT:
         allowed, retry_after = _write_allowed(_client_key(request))
@@ -269,6 +365,21 @@ def _scope(collections: list[str] | None) -> list[str] | None:
     return cleaned or None
 
 
+def _shared_scope(collections: list[str] | None) -> list[str] | None:
+    """What retrieval reads when the caller named no collection: the shared corpus only.
+
+    A visitor's sandbox documents are theirs alone, so they are excluded unless the
+    caller asks for them by name.
+    """
+    if collections:
+        return collections
+    try:
+        return corpus_mod.shared_collection_names() or None
+    except Exception as exc:
+        print(f"sandbox exclusion failed: {type(exc).__name__}: {exc}", flush=True)
+        return None
+
+
 def _filters(payload) -> dict:
     return {
         "collections": _scope(getattr(payload, "collections", None)),
@@ -285,8 +396,9 @@ def _search(question: str, top_k: int, filters: dict, mode: str | None = None) -
     vector = embed_query(question)
     embed_ms = int((time.perf_counter() - embed_started) * 1000)
     search_started = time.perf_counter()
+    scoped = {**filters, "collections": _shared_scope(filters.get("collections"))}
     with db.connection() as conn:
-        hits = retrieve.search(conn, vector, top_k, mode=effective, question=question, **filters)
+        hits = retrieve.search(conn, vector, top_k, mode=effective, question=question, **scoped)
     return {
         "hits": hits,
         "mode": effective,
@@ -350,7 +462,14 @@ def ask(payload: AskRequest, request: Request) -> dict:
     search_started = time.perf_counter()
     try:
         with db.connection() as conn:
-            hits = retrieve.search(conn, vector, top_k, mode=mode, question=question, **filters)
+            hits = retrieve.search(
+                conn,
+                vector,
+                top_k,
+                mode=mode,
+                question=question,
+                **{**filters, "collections": _shared_scope(filters.get("collections"))},
+            )
     except Exception as exc:
         raise _database_error(exc) from exc
     search_ms = int((time.perf_counter() - search_started) * 1000)
@@ -569,6 +688,7 @@ def health(request: Request) -> dict:
         "answer_enabled": bool(answer_mod.GROQ_API_KEY),
         "threshold": THRESHOLD,
         "top_k": TOP_K,
+        "writes": "gated" if WRITE_TOKEN else "session-scoped",
         "database": "ok" if failure is None else "unreachable",
         "error": None if failure is None else "The corpus database is not reachable from the API right now.",
         "commit": COMMIT or "unknown",
@@ -665,9 +785,21 @@ def collections() -> dict:
 
 
 @app.post("/collections")
-def create_collection(payload: CollectionRequest) -> dict:
+def create_collection(payload: CollectionRequest, request: Request) -> dict:
     try:
-        return {"collection": corpus_mod.ensure_default_collection(payload.name)}
+        sandbox = _sandbox_collection(request)
+        raise HTTPException(
+            status_code=403,
+            detail={
+                "error": "shared_corpus_read_only",
+                "message": (
+                    "The shared corpus is read-only. Documents you add go to your sandbox "
+                    f"collection '{sandbox}', which already exists."
+                ),
+            },
+        )
+    except HTTPException:
+        raise
     except Exception as exc:
         raise _database_error(exc) from exc
 
@@ -692,7 +824,9 @@ def documents(collection: str | None = None, limit: int | None = None, offset: i
 
 
 @app.post("/documents", status_code=202)
-def upload_document(payload: UploadRequest, wait: bool = False, response: Response = None) -> dict:
+def upload_document(
+    payload: UploadRequest, request: Request, wait: bool = False, response: Response = None
+) -> dict:
     """Create the document and index it in the background by default.
 
     `?wait=true` indexes inside the request, which is what the tests use. The default
@@ -701,10 +835,26 @@ def upload_document(payload: UploadRequest, wait: bool = False, response: Respon
     the work succeeds.
     """
     try:
-        result = corpus_mod.upload_document(payload.model_dump(), wait=wait)
+        body = payload.model_dump()
+        sandbox = _sandbox_collection(request)
+        if body.get("collection") and body["collection"] != sandbox:
+            raise HTTPException(
+                status_code=403,
+                detail={
+                    "error": "shared_corpus_read_only",
+                    "message": (
+                        f"'{body['collection']}' is part of the shared corpus and read-only. "
+                        f"Documents are added to your sandbox collection '{sandbox}'."
+                    ),
+                },
+            )
+        body["collection"] = sandbox
+        result = corpus_mod.upload_document(body, wait=wait)
         if response is not None and not wait:
             response.status_code = 202
         return result
+    except HTTPException:
+        raise
     except corpus_mod.CorpusError as exc:
         raise HTTPException(status_code=exc.status_code, detail={"error": exc.code, "message": str(exc)}) from exc
     except Exception as exc:
@@ -712,9 +862,12 @@ def upload_document(payload: UploadRequest, wait: bool = False, response: Respon
 
 
 @app.delete("/documents/{document_id}")
-def delete_document(document_id: int) -> dict:
+def delete_document(document_id: int, request: Request) -> dict:
     try:
+        _own_document(document_id, request)
         return corpus_mod.delete_document(document_id)
+    except HTTPException:
+        raise
     except corpus_mod.CorpusError as exc:
         raise HTTPException(status_code=exc.status_code, detail={"error": exc.code, "message": str(exc)}) from exc
     except Exception as exc:
@@ -722,9 +875,12 @@ def delete_document(document_id: int) -> dict:
 
 
 @app.post("/documents/{document_id}/reindex")
-def reindex_document(document_id: int) -> dict:
+def reindex_document(document_id: int, request: Request) -> dict:
     try:
+        _own_document(document_id, request)
         return corpus_mod.reindex_document(document_id)
+    except HTTPException:
+        raise
     except corpus_mod.CorpusError as exc:
         raise HTTPException(status_code=exc.status_code, detail={"error": exc.code, "message": str(exc)}) from exc
     except Exception as exc:
@@ -825,6 +981,8 @@ def eval_latest() -> dict:
 def document_detail(document_id: int) -> dict:
     try:
         return {"document": corpus_mod.get_document(document_id)}
+    except HTTPException:
+        raise
     except corpus_mod.CorpusError as exc:
         raise HTTPException(status_code=exc.status_code, detail={"error": exc.code, "message": str(exc)}) from exc
     except Exception as exc:
@@ -834,6 +992,7 @@ def document_detail(document_id: int) -> dict:
 @app.post("/documents/upload", status_code=202)
 async def upload_file(
     response: Response,
+    request: Request,
     file: UploadFile = File(...),
     title: str | None = Form(default=None),
     collection: str | None = Form(default=None),
@@ -844,11 +1003,23 @@ async def upload_file(
     """Ingest a markdown or text file. Indexing runs in the background by default."""
     data = await file.read(UPLOAD_MAX_BYTES + 1)
     try:
+        sandbox = _sandbox_collection(request)
+        if collection and collection != sandbox:
+            raise HTTPException(
+                status_code=403,
+                detail={
+                    "error": "shared_corpus_read_only",
+                    "message": (
+                        f"'{collection}' is part of the shared corpus and read-only. "
+                        f"Files are added to your sandbox collection '{sandbox}'."
+                    ),
+                },
+            )
         result = corpus_mod.upload_file(
             filename=file.filename or "",
             data=data,
             title=title,
-            collection=collection,
+            collection=sandbox,
             licence=licence,
             url=url,
             wait=wait,
@@ -856,6 +1027,8 @@ async def upload_file(
         if not wait:
             response.status_code = 202
         return result
+    except HTTPException:
+        raise
     except corpus_mod.CorpusError as exc:
         raise HTTPException(status_code=exc.status_code, detail={"error": exc.code, "message": str(exc)}) from exc
     except Exception as exc:
@@ -874,6 +1047,8 @@ def saved_queries() -> dict:
 def save_query(payload: SavedQueryRequest) -> dict:
     try:
         return {"query": corpus_mod.create_saved_query(payload.model_dump())}
+    except HTTPException:
+        raise
     except corpus_mod.CorpusError as exc:
         raise HTTPException(status_code=exc.status_code, detail={"error": exc.code, "message": str(exc)}) from exc
     except Exception as exc:
@@ -884,6 +1059,8 @@ def save_query(payload: SavedQueryRequest) -> dict:
 def remove_saved_query(query_id: int) -> dict:
     try:
         return corpus_mod.delete_saved_query(query_id)
+    except HTTPException:
+        raise
     except corpus_mod.CorpusError as exc:
         raise HTTPException(status_code=exc.status_code, detail={"error": exc.code, "message": str(exc)}) from exc
     except Exception as exc:
@@ -895,6 +1072,8 @@ def run_saved_query(query_id: int, request: Request) -> dict:
     """Re-run a saved test query with the configuration it was saved under."""
     try:
         saved = corpus_mod.get_saved_query(query_id)
+    except HTTPException:
+        raise
     except corpus_mod.CorpusError as exc:
         raise HTTPException(status_code=exc.status_code, detail={"error": exc.code, "message": str(exc)}) from exc
     except Exception as exc:
@@ -932,6 +1111,8 @@ def eval_cases() -> dict:
 def add_eval_case(payload: EvalCaseRequest) -> dict:
     try:
         return {"case": corpus_mod.create_eval_case(payload.model_dump())}
+    except HTTPException:
+        raise
     except corpus_mod.CorpusError as exc:
         raise HTTPException(status_code=exc.status_code, detail={"error": exc.code, "message": str(exc)}) from exc
     except Exception as exc:
@@ -942,6 +1123,8 @@ def add_eval_case(payload: EvalCaseRequest) -> dict:
 def remove_eval_case(case_id: int) -> dict:
     try:
         return corpus_mod.delete_eval_case(case_id)
+    except HTTPException:
+        raise
     except corpus_mod.CorpusError as exc:
         raise HTTPException(status_code=exc.status_code, detail={"error": exc.code, "message": str(exc)}) from exc
     except Exception as exc:

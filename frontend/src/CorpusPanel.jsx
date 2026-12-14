@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react'
 import { api } from './api.js'
 
-const EMPTY_FORM = { collection: 'fastapi-docs', title: '', text: '', licence: '', source_path: '', url: '' }
+const EMPTY_FORM = { collection: '', title: '', text: '', licence: '', source_path: '', url: '' }
 
 function StatusBadge({ status }) {
   const tone = status === 'indexed' ? 'ok' : status === 'failed' ? 'bad' : 'warn'
@@ -164,7 +164,11 @@ export default function CorpusPanel({ onChanged }) {
 
       <form className="upload" onSubmit={upload}>
         <div className="upload-row">
-          <label>Collection<input value={form.collection} onChange={(e) => setForm({ ...form, collection: e.target.value })} /></label>
+          <p className="note">
+            Documents you add go into your own sandbox collection for this browser session. The
+            shared corpus every visitor asks against is read-only, so nothing you add here changes
+            anyone else's answers.
+          </p>
           <label>Title<input value={form.title} onChange={(e) => setForm({ ...form, title: e.target.value })} placeholder="Widget service runbook" /></label>
           <label>Licence<input value={form.licence} onChange={(e) => setForm({ ...form, licence: e.target.value })} placeholder="internal / MIT / CC-BY" /></label>
         </div>

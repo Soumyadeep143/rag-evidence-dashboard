@@ -274,3 +274,81 @@ def test_every_response_carries_the_security_headers(client):
     assert response.headers["x-frame-options"] == "DENY"
     assert "geolocation=()" in response.headers["permissions-policy"]
     assert response.headers["x-request-id"]
+
+
+SANDBOX_SESSION = {"x-session-id": "testsession1234"}
+
+
+def test_write_without_a_session_is_refused(client):
+    response = client.post("/documents", json={"title": "No session", "text": "x" * 60})
+    assert response.status_code == 400
+    assert response.json()["detail"]["error"] == "session_required"
+
+
+def test_upload_lands_in_the_callers_own_sandbox(client, monkeypatch):
+    monkeypatch.setattr(main_module.corpus_mod, "ensure_default_collection", lambda name=None: {"name": name})
+    seen = {}
+
+    def fake_upload(payload, wait=True):
+        seen.update(payload)
+        return {"document": {"id": 5, "collection": payload["collection"], "status": "processing"}}
+
+    monkeypatch.setattr(main_module.corpus_mod, "upload_document", fake_upload)
+    response = client.post("/documents", headers=SANDBOX_SESSION, json={"title": "Mine", "text": "y" * 60})
+    assert response.status_code == 202
+    assert seen["collection"] == "sandbox-testsession1234"
+
+
+def test_upload_naming_the_shared_corpus_is_refused(client, monkeypatch):
+    monkeypatch.setattr(main_module.corpus_mod, "ensure_default_collection", lambda name=None: {"name": name})
+    response = client.post(
+        "/documents",
+        headers=SANDBOX_SESSION,
+        json={"title": "Poison", "text": "z" * 60, "collection": "fastapi-docs"},
+    )
+    assert response.status_code == 403
+    assert response.json()["detail"]["error"] == "shared_corpus_read_only"
+
+
+def test_delete_outside_the_sandbox_is_refused(client, monkeypatch):
+    monkeypatch.setattr(main_module.corpus_mod, "collection_name_for", lambda document_id: "fastapi-docs")
+    called = {}
+    monkeypatch.setattr(
+        main_module.corpus_mod, "delete_document", lambda document_id: called.setdefault("id", document_id)
+    )
+    response = client.delete("/documents/1", headers=SANDBOX_SESSION)
+    assert response.status_code == 403
+    assert "id" not in called
+
+
+def test_delete_inside_the_sandbox_is_allowed(client, monkeypatch):
+    monkeypatch.setattr(
+        main_module.corpus_mod, "collection_name_for", lambda document_id: "sandbox-testsession1234"
+    )
+    monkeypatch.setattr(
+        main_module.corpus_mod,
+        "delete_document",
+        lambda document_id: {"deleted": True, "document_id": document_id},
+    )
+    response = client.delete("/documents/9", headers=SANDBOX_SESSION)
+    assert response.status_code == 200
+    assert response.json()["deleted"] is True
+
+
+def test_default_retrieval_scope_leaves_sandboxes_out(client, monkeypatch):
+    monkeypatch.setattr(
+        main_module.corpus_mod, "shared_collection_names", lambda prefix="sandbox-": ["fastapi-docs"]
+    )
+    seen = {}
+
+    def fake_search(conn, vector, top_k, **kwargs):
+        seen.update(kwargs)
+        return [hit(0.9)]
+
+    monkeypatch.setattr(main_module.retrieve, "search", fake_search)
+    client.post("/ask", json={"question": "how do I declare a body"})
+    assert seen["collections"] == ["fastapi-docs"]
+
+
+def test_health_reports_the_write_surface(client):
+    assert client.get("/health").json()["writes"] == "session-scoped"

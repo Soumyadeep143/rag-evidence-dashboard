@@ -2,6 +2,23 @@ const RAW = import.meta.env.VITE_API_BASE_URL || '/api'
 export const API_BASE = RAW.replace(/\/$/, '')
 export const UPSTREAM = 'https://rag-evidence-api.onrender.com'
 
+const SESSION_KEY = 'rag.session'
+
+// Writes go to a collection named after this browser's session, so the shared corpus
+// everyone reads stays read-only. The id is generated here and kept locally.
+export function sessionId() {
+  try {
+    let id = localStorage.getItem(SESSION_KEY)
+    if (!id) {
+      id = `s${Math.random().toString(36).slice(2, 12)}${Date.now().toString(36)}`
+      localStorage.setItem(SESSION_KEY, id)
+    }
+    return id
+  } catch {
+    return 's-anonymous0000'
+  }
+}
+
 async function request(path, { method = 'GET', body, form, timeout = 60000 } = {}) {
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), timeout)
@@ -9,7 +26,10 @@ async function request(path, { method = 'GET', body, form, timeout = 60000 } = {
   try {
     response = await fetch(API_BASE + path, {
       method,
-      headers: form ? undefined : body ? { 'Content-Type': 'application/json' } : undefined,
+      headers: {
+        'X-Session-Id': sessionId(),
+        ...(form ? {} : body ? { 'Content-Type': 'application/json' } : {}),
+      },
       body: form ? form : body ? JSON.stringify(body) : undefined,
       signal: controller.signal,
     })

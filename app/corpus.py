@@ -58,6 +58,28 @@ def ensure_default_collection(name: str | None = None) -> dict:
     }
 
 
+SANDBOX_PREFIX = "sandbox-"
+
+
+def shared_collection_names(prefix: str = SANDBOX_PREFIX) -> list[str]:
+    """Collections that make up the corpus everyone reads, sandboxes excluded."""
+    with db.connection() as conn:
+        rows = conn.execute(
+            "select name from rag_collections where name not like %s order by name", (f"{prefix}%",)
+        ).fetchall()
+    return [row[0] for row in rows]
+
+
+def collection_name_for(document_id: int) -> str | None:
+    """The collection a document belongs to, so a write can be checked against it."""
+    with db.connection() as conn:
+        row = conn.execute(
+            "select c.name from rag_documents d left join rag_collections c on c.id = d.collection_id where d.id = %s",
+            (document_id,),
+        ).fetchone()
+    return row[0] if row else None
+
+
 def adopt_orphan_documents() -> int:
     """Documents ingested before collections existed join the default collection."""
     collection = ensure_default_collection()
