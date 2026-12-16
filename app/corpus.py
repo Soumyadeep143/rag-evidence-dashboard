@@ -965,3 +965,28 @@ def index_document(document_id: int, text: str) -> dict:
             code="ingestion_failed",
         ) from exc
     return {"document_id": document_id, "chunks": len(chunks), "status": "indexed"}
+
+
+def repair_failed_documents(limit: int = 5) -> dict:
+    """Re-index documents that failed and still hold their source text.
+
+    A document that fails ingestion is left `failed` with 0 chunks, and nothing in the app ever
+    tries again: the shared corpus is read-only for visitors, so the re-index route refuses it,
+    and the dashboard shows a document nobody can search. Its source text is on the row, so the
+    repair needs no upload and no operator. Called at startup, so a deploy fixes what the last
+    one broke; bounded, so a document that always fails cannot hold a boot open.
+    """
+    with db.connection() as conn:
+        rows = conn.execute(
+            "select id, title from rag_documents where status = 'failed' and raw_text is not null"
+            " order by id limit %s",
+            (max(1, limit),),
+        ).fetchall()
+    repaired, still_failing = [], []
+    for document_id, title in rows:
+        try:
+            outcome = reindex_document(int(document_id))
+            repaired.append({"document_id": int(document_id), "title": title, "chunks": outcome["chunks_after"]})
+        except CorpusError as exc:
+            still_failing.append({"document_id": int(document_id), "title": title, "error": str(exc), "code": exc.code})
+    return {"attempted": len(rows), "repaired": repaired, "still_failing": still_failing}

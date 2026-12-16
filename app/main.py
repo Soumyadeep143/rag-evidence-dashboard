@@ -51,6 +51,14 @@ async def lifespan(_: FastAPI):
         closed = corpus_mod.fail_stuck_processing()
         if closed:
             print(f"closed {closed} ingestion(s) left in processing by an interrupted request", flush=True)
+        # A document that failed ingestion stays failed with no chunks, and the re-index route
+        # refuses the shared corpus, so nothing else would ever repair it. Its source text is
+        # on the row: rebuild it here, bounded, so a deploy heals what the last one broke.
+        repaired = corpus_mod.repair_failed_documents()
+        if repaired["repaired"]:
+            print(f"re-indexed {len(repaired['repaired'])} document(s) that had failed ingestion", flush=True)
+        if repaired["still_failing"]:
+            print(f"{len(repaired['still_failing'])} document(s) still failed after re-index", flush=True)
         seeded = corpus_mod.seed_eval_cases()
         if seeded:
             print(f"eval dataset seeded with {seeded} cases", flush=True)
